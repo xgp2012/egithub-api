@@ -10,6 +10,30 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+// renameFile 是 os.Rename 的间接层，便于测试注入 rename 失败。
+// Docker 单文件 bind mount 会让 rename 覆盖挂载点返回 EBUSY，
+// 该错误难以在普通测试环境中真实构造。
+var renameFile = os.Rename
+
+// renameUnavailable 判断 rename 错误是否属于「目标不可替换」类错误
+// （bind mount 的 EBUSY、跨设备的 EXDEV），这类情况应回退为原地写入。
+func renameUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, token := range []string{
+		"device or resource busy",
+		"invalid cross-device link",
+		"cross-device",
+	} {
+		if strings.Contains(msg, token) {
+			return true
+		}
+	}
+	return false
+}
+
 // Clone 返回配置的深拷贝，供管理接口在副本上修改后再提交保存。
 func (c *AppConfig) Clone() *AppConfig {
 	if c == nil {
@@ -138,7 +162,16 @@ func writeFileAtomic(path string, content []byte) error {
 		}
 	}
 
+	// 临时文件优先放在同目录（保证同文件系统，rename 原子性最佳）。
+	// 若该目录不可写（例如只挂载了单个 config.toml、目录只读），
+	// 退化到系统临时目录——此时 rename 多半会跨设备失败，由下面的原地写入兜底。
 	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		tmp, err = os.CreateTemp("", "egithubapi-config-*.tmp")
+		if err != nil {
+			return fmt.Errorf("创建临时配置文件失败: %w", err)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("创建临时配置文件失败: %w", err)
 	}
@@ -164,11 +197,43 @@ func writeFileAtomic(path string, content []byte) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("关闭临时配置文件失败: %w", err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameFile(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
-		return fmt.Errorf("替换配置文件 %s 失败: %w", path, err)
+
+		// 只有「目标不可替换」类错误才回退；其它错误（权限、磁盘满等）
+		// 说明问题不在挂载点，应原样报出，避免掩盖真实故障。
+		if !renameUnavailable(err) {
+			return fmt.Errorf("替换配置文件 %s 失败: %w", path, err)
+		}
+
+		// Docker 单文件 bind mount（-v ./config.toml:/app/config.toml）无法作为
+		// rename 的目标：退化为原地截断写入。已先通过校验并生成 .bak 备份，
+		// 最坏情况是写入中断留下残缺文件（可由 .bak 恢复）。
+		if fallbackErr := writeFileInPlace(path, content); fallbackErr != nil {
+			return fmt.Errorf("配置文件 %s 是挂载点，无法原子替换（%w），原地写入也失败: %v", path, err, fallbackErr)
+		}
+		fmt.Printf("提示: %s 为挂载点，无法原子替换，已改为原地写入（旧文件备份为 .bak）\n", path)
+		return nil
 	}
 	return nil
+}
+
+// writeFileInPlace 直接截断并覆写目标文件，用于 rename 不可用的场景
+// （典型是 Docker 单文件 bind mount）。保留 .bak 备份由调用方完成。
+func writeFileInPlace(path string, content []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // SanitizeList 去除列表条目首尾空白并丢弃空条目。

@@ -199,6 +199,7 @@ main.go
 - **并发模型**：`LoadConfig()` 仅在启动期调用一次；快照在发布后不可变，`GetConfig()` 为单次原子读，无锁、无深拷贝、无 TTL。**调用方禁止修改返回值**（含切片/map 元素）。运行期不会自动重读 `config.toml`，修改配置需重启。
 - 配置段：`[server]`、`[rateLimit]`、`[security]`（IP 层黑白名单）、`[access]`（仓库层黑白名单 + proxy）、`[download]`、`[registries.*]`（多 Registry 映射）、`[tokenCache]`、`[[nodes]]`、`[friends]` / `[sponsors]`（本地内容功能开关，见 5.7）、`[admin]`（管理后台，见 5.8）。
 - **运行期写入**（`update.go`）：`Save(cfg)` 克隆 → 管理员密码转 bcrypt 哈希 → `resolveContentDirs` → `validate` → `freeze` → 备份旧文件为 `<path>.bak` → 写临时文件 → 原子重命名 → `publish` 触发 `OnConfigApplied` 钩子。`Reload()` 走与 `LoadConfig` 相同的 `loadFromPath` 管线。`ExportTOML()` 导出脱敏配置（管理员密码/哈希与代理凭据均移除）。`ByteSize`/`Duration` 实现了 `MarshalText`，保证写回格式可被 `UnmarshalText` 对称解析。
+- **写盘回退策略**：Docker 单文件 bind mount（`-v ./config.toml:/app/config.toml`）使 `rename` 覆盖挂载点返回 `EBUSY`（跨设备为 `EXDEV`）。`writeFileAtomic` 先用同目录临时文件走原子替换；若 `rename` 报这类「目标不可替换」错误（由 `renameUnavailable` 判定），则退化为**原地截断写入**（`writeFileInPlace`），保留 `.bak` 备份并在日志打印提示。权限、磁盘满等无关错误**不会**被回退掩盖，仍原样返回。临时文件创建失败时回退到系统临时目录。
 
 ### 5.2 handlers/docker.go — Registry v2 代理
 
@@ -432,6 +433,7 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 | 搜索页分页条数选择无效/分页显示错误 | 检查是否用 `v-model:page-size` 绑定并读取响应式 `pageSize`，且 `Pagination` 的 `change` 回调接收第二个参数 |
 | 访问 `/admin` 返回 404 | `[admin].enabled=false` 或 `server.enableFrontend=false`；管理 API 同时返回 404 |
 | 管理后台保存配置报 `permission denied` / `read-only file system` | 进程对 `CONFIG_PATH` 所在目录需有写权限（需创建 `.bak` 备份与临时文件后原子重命名）；Docker 挂载 `./config.toml:/app/config.toml:ro` 为只读时无法保存，改为可写挂载或改用环境变量/手动重载 |
+| 管理后台保存报 `device or resource busy` | 单文件 bind mount 不能作为 `rename` 目标。当前版本会自动退化为原地写入并打印提示，不影响保存；若仍失败请检查挂载是否可写 |
 | 保存后部分配置未生效 | `server.host` / `server.port` / `enableH2C` 需重启进程；其余（限流、名单、代理、缓存、Registry、节点、内容开关）保存即热生效 |
 | 修改密码后仍可用旧密码登录 | 检查是否设置了环境变量 `ADMIN_PASSWORD`（覆盖文件密码）；或登录会话仍有效（改密会使该用户其它会话失效，当前会话会重新签发） |
 | 管理后台写请求返回 403 `CSRF_FAILED` | 页面在改密/重新登录后需使用新的 CSRF Token；刷新页面重新登录即可。跨域访问管理后台也会被同源校验拒绝 |
