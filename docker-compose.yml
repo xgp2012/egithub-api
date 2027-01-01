@@ -6,8 +6,10 @@ services:
     ports:
       - "5000:5000"
     volumes:
-      # 首次部署：cp src/config.toml ./config.toml 后按需修改
-      - ./config.toml:/app/config.toml:ro
+      # 首次部署：cp src/config.toml ./config.toml 后按需修改。
+      # 管理后台保存配置需要写权限（会生成 config.toml.bak 并原子重写），
+      # 因此不能加 :ro；若不需要在线保存，可改回 ./config.toml:/app/config.toml:ro
+      - ./config.toml:/app/config.toml
       # 友链/赞助商数据目录（文件路由：每个 *.toml 一条记录，启用 [friends]/[sponsors] 后在 ./data 下维护）
       - ./data:/app/data
     logging:

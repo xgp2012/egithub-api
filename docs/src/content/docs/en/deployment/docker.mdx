@@ -24,10 +24,31 @@ docker compose up -d
 
 Compose mounts two paths:
 
-- `./config.toml:/app/config.toml:ro` — for first-time deployment, run `cp src/config.toml ./config.toml`, then edit the host copy
+- `./config.toml:/app/config.toml` — for first-time deployment, run `cp src/config.toml ./config.toml`, then edit the host copy. Mounted **writable** so the admin panel (`/admin`) can save configuration; add `:ro` yourself if you do not need online saving
 - `./data:/app/data` — friend links / sponsor cards data directory (file-based routing: one `*.toml` file per entry). Only used when `[friends]` / `[sponsors]` are enabled in the config; maintain files under `./data/friends/` and `./data/sponsors/` on the host — changes take effect within ~5 seconds
 
 Log rotation (`200m × 3`) is preconfigured in Compose — no need to duplicate in `docker run`.
+
+## Admin Panel
+
+The admin panel is enabled by default (`[admin].enabled = true`):
+
+1. Open `http://<server>:5000/admin` (or `https://your-domain/admin` behind a reverse proxy)
+2. Default credentials `admin` / `admin`; you must change the password on first login (at least 8 chars with letters and digits)
+3. The new password is stored as a bcrypt hash in `./config.toml`, so it survives container restarts
+
+To disable the admin panel, set in `config.toml`:
+
+```toml
+[admin]
+enabled = false
+```
+
+or override with the `ADMIN_ENABLED=false` environment variable (env vars take precedence over the file).
+
+:::caution
+Saving configuration from the admin panel requires write access — do not mount `config.toml` as `:ro`. If you must keep it read-only, set the initial password via the `ADMIN_PASSWORD` environment variable.
+:::
 
 :::caution
 In production, avoid mapping port 5000 directly to the public internet. Let a Caddy/Nginx container reach EGithubAPI on the internal network instead.
