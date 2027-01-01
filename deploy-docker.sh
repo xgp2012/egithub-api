@@ -6,7 +6,8 @@
 #   ./deploy-docker.sh                  交互式部署（推荐，首次运行）
 #   ./deploy-docker.sh --port 8080      指定对外端口
 #   ./deploy-docker.sh --yes            非交互，使用默认值
-#   ./deploy-docker.sh --upgrade        拉取最新镜像并重建容器（保留配置与数据）
+#   ./deploy-docker.sh --check          检查是否有新版本（不做改动）
+#   ./deploy-docker.sh --upgrade        更新到最新镜像（备份配置、健康检查、失败回滚提示）
 #   ./deploy-docker.sh --status         查看运行状态
 #   ./deploy-docker.sh --logs           跟踪日志
 #   ./deploy-docker.sh --uninstall      停止并删除容器（保留配置与数据）
@@ -63,6 +64,7 @@ while [ $# -gt 0 ]; do
         --image=*)   IMAGE="${1#*=}"; shift ;;
         -y|--yes)    ASSUME_YES=1; shift ;;
         --upgrade)   MODE="upgrade"; shift ;;
+        --check)     MODE="check"; shift ;;
         --status)    MODE="status"; shift ;;
         --logs)      MODE="logs"; shift ;;
         --uninstall) MODE="uninstall"; shift ;;
@@ -440,35 +442,221 @@ main_deploy() {
     echo "常用命令："
     echo "  ./deploy-docker.sh --status     查看状态"
     echo "  ./deploy-docker.sh --logs       跟踪日志"
-    echo "  ./deploy-docker.sh --upgrade    升级到最新镜像"
+    echo "  ./deploy-docker.sh --check      检查新版本"
+    echo "  ./deploy-docker.sh --upgrade    更新到最新版本"
     echo "  ./deploy-docker.sh --uninstall  停止并删除容器"
     echo
     warn "公网部署请务必配置反向代理与 HTTPS，不要长期暴露裸 HTTP 端口"
 }
 
+# service_version 从 /ready 读取运行中服务的版本号（失败返回空）
+service_version() {
+    port="$1"
+    [ -n "$port" ] || return 0
+    command -v curl >/dev/null 2>&1 || return 0
+    body=$(curl -fsS --max-time 3 "http://127.0.0.1:${port}/ready" 2>/dev/null || true)
+    [ -n "$body" ] || return 0
+    # 从 JSON 里取 "version":"xxx"，不依赖 jq
+    printf '%s' "$body" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'
+}
+
+# image_label_version 读取镜像上的 OCI version 标签（未能读取返回空）
+image_label_version() {
+    docker inspect "$1" \
+        --format '{{index .Config.Labels "org.opencontainers.image.version"}}' 2>/dev/null || true
+}
+
+# image_digest 返回镜像 digest，用于判断是否真的拉到了新版本
+image_digest() {
+    docker image inspect "$1" --format '{{.Id}}' 2>/dev/null || true
+}
+
+# wait_ready 轮询 /ready，成功返回 0；超过给定秒数返回 1
+wait_ready() {
+    port="$1"
+    timeout="${2:-30}"
+    # 允许通过环境变量覆盖，便于测试与特殊部署环境
+    timeout="${EGITHUB_API_READY_TIMEOUT:-$timeout}"
+    i=0
+    while [ "$i" -lt "$timeout" ]; do
+        # 优先用容器自带的 HEALTHCHECK（镜像内 busybox wget），
+        # 不依赖宿主机能否访问映射端口，也不要求宿主机装 curl
+        if docker inspect "$CONTAINER_NAME" \
+            --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' 2>/dev/null \
+            | grep -q '^healthy$'; then
+            return 0
+        fi
+        # 备选：宿主机直连映射端口
+        if command -v curl >/dev/null 2>&1 && [ -n "$port" ]; then
+            if curl -fsS --max-time 2 "http://127.0.0.1:${port}/ready" >/dev/null 2>&1; then
+                return 0
+            fi
+        fi
+        # 容器已退出则立即失败，不用等满超时
+        running=$(docker inspect "$CONTAINER_NAME" \
+            --format '{{.State.Running}}' 2>/dev/null || echo false)
+        if [ "$running" != "true" ]; then
+            return 1
+        fi
+        if [ "$i" -eq 2 ] && ! command -v curl >/dev/null 2>&1; then
+            # 既没有 HEALTHCHECK 也没有 curl：无法探测，按成功处理避免误报
+            return 0
+        fi
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# container_healthy_quick 用于部署完成后的一次快速判定（不长时间等待）
+container_running() {
+    [ "$(docker inspect "$CONTAINER_NAME" --format '{{.State.Running}}' 2>/dev/null || echo false)" = "true" ]
+}
+
+# main_check 只检查是否有新版本，不做任何改动
+main_check() {
+    need_docker
+    [ -d "$DEPLOY_DIR" ] || die "部署目录不存在：$DEPLOY_DIR"
+    cd "$DEPLOY_DIR"
+
+    port=$(published_port)
+    running_image=$(docker inspect "$CONTAINER_NAME" \
+        --format '{{.Config.Image}}' 2>/dev/null || true)
+    [ -n "$running_image" ] || running_image="$IMAGE"
+
+    current=$(service_version "$port")
+    [ -n "$current" ] || current=$(image_label_version "$running_image")
+    [ -n "$current" ] || current="未知"
+
+    printf '\n%s\n' "${C_BOLD}EGithubAPI 版本检查${C_RESET}"
+    echo "----------------------------------------"
+    ok "运行中版本：${current}"
+    ok "运行中镜像：${running_image}"
+
+    info "查询远程镜像"
+    if ! docker pull -q "$IMAGE" >/dev/null 2>&1; then
+        warn "无法拉取远程镜像（网络或认证问题），跳过对比"
+        echo
+        echo "如需强制更新：./deploy-docker.sh --upgrade"
+        return 0
+    fi
+
+    latest=$(image_label_version "$IMAGE")
+    [ -n "$latest" ] || latest="未知"
+
+    old_digest=$(image_digest "$running_image")
+    new_digest=$(image_digest "$IMAGE")
+
+    echo
+    if [ -n "$old_digest" ] && [ "$old_digest" = "$new_digest" ]; then
+        ok "已是最新版本（${latest}）"
+        echo
+        return 0
+    fi
+
+    warn "发现新版本：${latest}"
+    echo
+    echo "执行更新：./deploy-docker.sh --upgrade"
+    echo
+}
+
 main_upgrade() {
     need_docker
-    cd "$DEPLOY_DIR" || die "部署目录不存在：$DEPLOY_DIR"
+    [ -d "$DEPLOY_DIR" ] || die "部署目录不存在：$DEPLOY_DIR"
+    cd "$DEPLOY_DIR"
     [ -f docker-compose.yml ] || die "未找到 docker-compose.yml，请先执行 ./deploy-docker.sh"
-    info "拉取最新镜像"
-    docker pull "$IMAGE" || warn "拉取失败，将继续使用本地镜像"
+
+    dc=$(compose_cmd)
+    [ -n "$dc" ] || die "更新需要 docker compose，请先安装 Compose 插件"
+
+    printf '\n%s\n' "${C_BOLD}EGithubAPI 更新${C_RESET}"
+    echo "----------------------------------------"
+
+    port=$(published_port)
+    [ -n "$port" ] || port=$(grep -oE '"[0-9]+:5000"' docker-compose.yml 2>/dev/null | head -1 | tr -dc '0-9' | cut -c1-5)
+    running_image=$(docker inspect "$CONTAINER_NAME" \
+        --format '{{.Config.Image}}' 2>/dev/null || true)
+    [ -n "$running_image" ] || running_image="$IMAGE"
+
+    old_version=$(service_version "$port")
+    [ -n "$old_version" ] || old_version=$(image_label_version "$running_image")
+    [ -n "$old_version" ] || old_version="未知"
+    old_digest=$(image_digest "$running_image")
+
+    ok "当前版本：${old_version}"
+    ok "当前镜像：${running_image}"
+    ok "配置目录：${DEPLOY_DIR}（配置与数据会保留）"
+
+    # 记录配置以支持回滚
+    backup="$DEPLOY_DIR/config.toml.bak-upgrade"
+    if [ -f "$DEPLOY_DIR/config.toml" ]; then
+        cp "$DEPLOY_DIR/config.toml" "$backup" 2>/dev/null \
+            && ok "已备份配置：$(basename "$backup")" \
+            || warn "配置备份失败，继续更新"
+    fi
+
+    info "拉取镜像 ${IMAGE}"
+    if ! docker pull "$IMAGE"; then
+        warn "拉取失败，将使用本地已有镜像继续"
+    fi
+
+    new_digest=$(image_digest "$IMAGE")
+    new_version=$(image_label_version "$IMAGE")
+    [ -n "$new_version" ] || new_version="未知"
+
+    if [ -n "$old_digest" ] && [ "$old_digest" = "$new_digest" ]; then
+        ok "镜像已是最新（${new_version}），无需更新"
+        if [ "$ASSUME_YES" -ne 1 ] && [ -t 0 ]; then
+            confirm "仍要重启容器以应用当前配置？" || { info "已取消"; return 0; }
+        else
+            return 0
+        fi
+    else
+        info "新版本：${new_version}"
+    fi
 
     # 容器可能是早先用 docker run 创建的，与 compose 同名冲突，先清理
     resolve_container_conflict
 
-    info "重建容器（配置与数据保留）"
-    dc=$(compose_cmd)
-    if [ -n "$dc" ]; then
-        $dc up -d --remove-orphans || die "升级失败，请查看 docker compose logs"
-    else
-        die "升级需要 docker compose，请先安装 Compose 插件"
+    info "重建容器"
+    if ! $dc up -d --remove-orphans; then
+        err "容器重建失败"
+        warn "排查：docker compose logs --tail=50"
+        [ -f "$backup" ] && info "配置备份仍在：${backup}"
+        die "更新中止"
     fi
-    ok "升级完成"
+
+    info "等待服务就绪"
+    if ! wait_ready "$port" 60; then
+        err "新版本健康检查未通过"
+        warn "最近日志："
+        $dc logs --tail=30 2>/dev/null || true
+        echo
+        warn "可回滚到更新前的配置："
+        warn "  cp ${backup} ${DEPLOY_DIR}/config.toml && $dc up -d"
+        die "更新失败，服务可能需要人工介入"
+    fi
+
+    new_running=$(service_version "$port")
+    [ -n "$new_running" ] || new_running="$new_version"
+
+    echo
+    echo "========================================"
+    ok "更新完成"
+    echo "  版本：  ${old_version} → ${new_running}"
+    echo "  地址：  http://127.0.0.1:${port}/"
+    echo "  后台：  http://127.0.0.1:${port}/admin"
+    if [ -f "$backup" ]; then
+        echo "  回滚：  cp $(basename "$backup") config.toml && $dc up -d"
+    fi
+    echo "========================================"
+    echo
 }
 
 case "$MODE" in
     deploy)    main_deploy ;;
     upgrade)   main_upgrade ;;
+    check)     main_check ;;
     status)    cmd_status ;;
     logs)      cmd_logs ;;
     uninstall) cmd_uninstall ;;

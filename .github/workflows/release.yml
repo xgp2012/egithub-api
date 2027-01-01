@@ -263,6 +263,7 @@ jobs:
             ghcr.io/${{ needs.prepare.outputs.repo_lower }}:latest
           build-args: |
             VERSION=${{ needs.prepare.outputs.version }}
+            REPO_SLUG=${{ needs.prepare.outputs.repo_lower }}
           # GitHub Actions 缓存后端，跨运行复用构建缓存
           cache-from: type=gha,scope=image
           cache-to: type=gha,mode=max,scope=image

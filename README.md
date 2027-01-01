@@ -78,7 +78,8 @@ chmod +x deploy-docker.sh
 | `./deploy-docker.sh --image <镜像>` | 覆盖镜像地址（默认 GHCR latest） |
 | `./deploy-docker.sh --status` | 查看容器状态与健康检查结果 |
 | `./deploy-docker.sh --logs` | 跟踪实时日志 |
-| `./deploy-docker.sh --upgrade` | 拉取最新镜像并重建容器（配置与数据保留） |
+| `./deploy-docker.sh --check` | 检查是否有新版本（不做任何改动） |
+| `./deploy-docker.sh --upgrade` | 更新到最新版本：备份配置 → 拉取镜像 → 重建 → 健康检查；失败时打印回滚命令 |
 | `./deploy-docker.sh --uninstall` | 停止并删除容器（配置与数据保留） |
 | `./deploy-docker.sh --help` | 查看全部参数 |
 
@@ -322,18 +323,50 @@ volumes:
 
 ## 升级
 
-```bash
-# 用脚本部署的
-./deploy-docker.sh --upgrade
+配置与数据都在宿主机（`config.toml`、`data/`），升级不会丢。
 
-# 手动 compose
+### 用脚本更新（推荐）
+
+```bash
+# 先检查有没有新版本（不做任何改动）
+./deploy-docker.sh --check
+
+# 执行更新
+./deploy-docker.sh --upgrade
+```
+
+`--upgrade` 会依次完成：
+
+1. 读取当前运行版本（来自 `/ready` 或镜像 label）
+2. **备份配置**为 `config.toml.bak-upgrade`
+3. 拉取新镜像，对比镜像 ID 判断是否真有更新 —— 已是最新则跳过，不重启容器
+4. 重建容器（配置与数据保留）
+5. 等待健康检查通过（优先用镜像内置 `HEALTHCHECK`）
+6. 打印版本变化：`v1.0.0 → v1.1.0`
+
+**如果新版本启动失败**，脚本会打印最近日志并给出回滚命令：
+
+```bash
+cp config.toml.bak-upgrade config.toml && docker compose up -d
+```
+
+### 手动更新
+
+```bash
+# Compose
 docker compose pull && docker compose up -d
 
 # 系统包
 curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/install.sh | sudo sh
 ```
 
-配置与数据都在宿主机（`config.toml`、`data/`），升级不会丢。
+### 回滚到指定版本
+
+```bash
+./deploy-docker.sh --image ghcr.io/xgp2012/egithub-api:1.0.0 --upgrade
+```
+
+> 发布历史见 [Releases](https://github.com/xgp2012/egithub-api/releases)。
 
 ## 本项目自带的发布流程
 

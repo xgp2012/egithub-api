@@ -30,6 +30,7 @@ FROM golang:1.26-alpine AS builder
 
 ARG TARGETARCH
 ARG VERSION=dev
+ARG REPO_SLUG=xgp2012/egithub-api
 
 WORKDIR /app
 # 同理：只在依赖变化时重新下载模块
@@ -47,6 +48,7 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} \
 FROM alpine AS runtime-prebuilt
 
 ARG TARGETARCH
+ARG VERSION=dev
 
 WORKDIR /app
 RUN apk add --no-cache ca-certificates tzdata
@@ -55,6 +57,12 @@ RUN apk add --no-cache ca-certificates tzdata
 COPY --from=binaries EGithubAPI-${TARGETARCH} ./EGithubAPI
 COPY src/config.toml ./config.toml
 RUN chmod 0755 ./EGithubAPI
+
+# OCI 标准标签，便于部署脚本与镜像仓库对比版本
+LABEL org.opencontainers.image.title="EGithubAPI" \
+      org.opencontainers.image.description="Docker/GitHub/HuggingFace acceleration proxy" \
+      org.opencontainers.image.source="https://github.com/${REPO_SLUG}" \
+      org.opencontainers.image.version="${VERSION}"
 
 EXPOSE 5000
 
@@ -66,11 +74,19 @@ CMD ["./EGithubAPI"]
 # ---------- 阶段 3b：运行时（从源码构建，默认阶段） ----------
 FROM alpine AS runtime
 
+ARG VERSION=dev
+ARG REPO_SLUG=xgp2012/egithub-api
+
 WORKDIR /app
 RUN apk add --no-cache ca-certificates tzdata
 
 COPY --from=builder /app/EGithubAPI .
 COPY --from=builder /app/config.toml .
+
+LABEL org.opencontainers.image.title="EGithubAPI" \
+      org.opencontainers.image.description="Docker/GitHub/HuggingFace acceleration proxy" \
+      org.opencontainers.image.source="https://github.com/${REPO_SLUG}" \
+      org.opencontainers.image.version="${VERSION}"
 
 EXPOSE 5000
 

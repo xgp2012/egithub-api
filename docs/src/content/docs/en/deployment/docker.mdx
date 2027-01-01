@@ -24,8 +24,37 @@ chmod +x deploy-docker.sh
 | `--image <image>` | Override the image reference |
 | `--yes` | Non-interactive, accept all defaults |
 | `--status` / `--logs` | Show status / follow logs |
-| `--upgrade` | Pull the latest image and recreate the container (config and data kept) |
+| `--check` | Check whether a newer version exists (changes nothing) |
+| `--upgrade` | Update: back up config → pull image → recreate → health check, with rollback hints on failure |
 | `--uninstall` | Stop and remove the container (config and data kept) |
+
+### Update and rollback
+
+```bash
+./deploy-docker.sh --check     # inspect only, no changes
+./deploy-docker.sh --upgrade   # perform the update
+```
+
+Update steps:
+
+1. Read the running version (from `/ready` or the `org.opencontainers.image.version` image label)
+2. Back up the config to `config.toml.bak-upgrade`
+3. Pull the image and compare image IDs; skip the restart when nothing changed
+4. Recreate the container, keeping config and data
+5. Wait for the health check (the image's built-in `HEALTHCHECK` is preferred)
+6. Print `old → new` version transition
+
+If the new version fails its health check, recent logs and a rollback command are printed:
+
+```bash
+cp config.toml.bak-upgrade config.toml && docker compose up -d
+```
+
+Pin or roll back to a specific version:
+
+```bash
+./deploy-docker.sh --image ghcr.io/xgp2012/egithub-api:1.0.0 --upgrade
+```
 
 ## docker run
 

@@ -24,8 +24,37 @@ chmod +x deploy-docker.sh
 | `--image <镜像>` | 覆盖镜像地址 |
 | `--yes` | 非交互，全部使用默认值 |
 | `--status` / `--logs` | 查看状态 / 跟踪日志 |
-| `--upgrade` | 拉最新镜像并重建容器（配置与数据保留） |
+| `--check` | 检查是否有新版本（不做改动） |
+| `--upgrade` | 更新到最新版本（备份配置 → 拉镜像 → 重建 → 健康检查，失败给回滚命令） |
 | `--uninstall` | 停止并删除容器（配置与数据保留） |
+
+### 更新与回滚
+
+```bash
+./deploy-docker.sh --check     # 只检查，不做改动
+./deploy-docker.sh --upgrade   # 执行更新
+```
+
+更新流程：
+
+1. 读取当前版本（`/ready` 或镜像 `org.opencontainers.image.version` 标签）
+2. 备份配置为 `config.toml.bak-upgrade`
+3. 拉取镜像并通过镜像 ID 对比判断是否真有更新；已是最新则跳过重建
+4. 重建容器，配置与数据保留
+5. 等待健康检查通过（优先使用镜像内置 `HEALTHCHECK`）
+6. 输出 `旧版本 → 新版本`
+
+若新版本无法通过健康检查，脚本打印最近日志与回滚命令：
+
+```bash
+cp config.toml.bak-upgrade config.toml && docker compose up -d
+```
+
+回滚或固定到某个版本：
+
+```bash
+./deploy-docker.sh --image ghcr.io/xgp2012/egithub-api:1.0.0 --upgrade
+```
 
 ## docker run
 

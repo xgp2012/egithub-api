@@ -463,7 +463,9 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 **Docker Compose 部署**：`docker-compose.yml` 使用 `ghcr.io/xgp2012/egithub-api:latest`，挂载两项——`./config.toml:/app/config.toml`（**可写**，管理后台保存配置需生成 `.bak` 并原子重写；首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
 
-**一键部署脚本 `deploy-docker.sh`**：面向最终用户的封装，POSIX `sh` 编写（`dash`/`bash` 均可运行），支持 `curl … | sh` 管道执行。流程：检测 docker 与 compose 插件 → 端口探测（默认 5000，占用则顺延）→ 从镜像内 `/app/config.toml` 提取模板生成配置（失败回退内置最小配置）→ 生成 `docker-compose.yml` → 建 `data/friends`、`data/sponsors` → 拉镜像 → `compose up -d`（无 compose 时回退 `docker run`）→ 轮询 `/ready` 做健康检查 → 打印访问地址与初始账号。子命令：`--status`、`--logs`、`--upgrade`、`--uninstall`、`--help`；参数：`--port`、`--dir`、`--image`、`--yes`。已加入 `.dockerignore`，不进入镜像构建上下文。
+**一键部署脚本 `deploy-docker.sh`**：面向最终用户的封装，POSIX `sh` 编写（`dash`/`bash` 均可运行），支持 `curl … | sh` 管道执行。流程：检测 docker 与 compose 插件 → 端口探测（默认 5000，占用则顺延）→ 从镜像内 `/app/config.toml` 提取模板生成配置（失败回退内置最小配置）→ 生成 `docker-compose.yml` → 建 `data/friends`、`data/sponsors` → 拉镜像 → `compose up -d`（无 compose 时回退 `docker run`）→ 轮询 `/ready` 做健康检查 → 打印访问地址与初始账号。子命令：`--status`、`--logs`、`--check`、`--upgrade`、`--uninstall`、`--help`；参数：`--port`、`--dir`、`--image`、`--yes`。已加入 `.dockerignore`，不进入镜像构建上下文。
+
+**更新机制（`--check` / `--upgrade`）**：`--check` 只拉取镜像并按镜像 ID 对比，报告是否有新版本；`--upgrade` 依次执行——读取运行中版本（`/ready` 的 `version` 或镜像 label `org.opencontainers.image.version`）→ 备份配置为 `config.toml.bak-upgrade` → 拉取镜像 → 比对镜像 ID（相同则判定已最新、跳过重建）→ `compose up -d` → 等待健康状态（优先读容器 `.State.Health.Status`，备选宿主机 `curl /ready`；容器退出立即判失败）→ 打印 `旧版本 → 新版本`。健康检查失败时输出最近 30 行日志并给出回滚命令。就绪等待时长可用 `EGITHUB_API_READY_TIMEOUT` 覆盖（测试用）。Dockerfile 的运行时阶段已加 OCI 标签（`title`/`description`/`source`/`version`），供版本对比读取；`VERSION` 与 `REPO_SLUG` 通过 build-arg 注入。
 
 ### 9.2 系统包（nfpm）
 
