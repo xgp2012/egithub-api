@@ -31,16 +31,16 @@ EGithubAPI 通过 go-containerregistry 向上游拉取 manifest 与 blob，再�
 
 ## GitHub / Hugging Face 下载
 
-GitHub 代理（`proxyGitHubWithRedirect`）会将客户端**全部请求头**（含 `Range`）转发上游，并将上游**状态码与响应头**（含 `Content-Range`、`Accept-Ranges`）原样返回，再流式转发 body。
+GitHub 代理（`proxyGitHubWithRedirect`）会将客户端请求头转发上游（含 `Range`，但会剥离逐跳头与 `X-Forwarded-*`），并将上游**状态码与响应头**（含 `Content-Range`、`Accept-Ranges`，逐跳头除外）返回，再流式转发 body。
 
 | 能力 | 支持 | 说明 |
 |------|------|------|
 | 流式转发 | ✅ | 普通文件直接 `io.Copy` |
 | HTTP Range / 断点续传 | ✅ | `wget -c`、`curl -C -` 可用；上游返回 206 时原样透传 |
 | 多连接 Range 分片 | ✅ | aria2 等多线程分片下载可用（依赖上游支持 Range） |
-| 重定向跟随 | ✅ | 最多 20 次；GitHub URL 的 Location 自动改写 |
+| 重定向 | ✅ | 不服务端跟随；`Location` 解析后改写为经本代理的路径交回客户端（不在 GitHub 白名单内返回 403） |
 | 网页类型拦截 | ✅ | `text/html` 等返回 403 |
-| 文件大小限制 | ✅ | `[server].fileSize`，默认 2GB（按响应头 `Content-Length` 校验） |
+| 文件大小限制 | ✅ | `[server].fileSize`，默认 2GB；先看 `Content-Length`，并在流式转发时按实际字节数限制，chunked 响应同样受限 |
 | `.sh` / `.ps1` 脚本改写 | ⚠️ | 脚本会完整下载并改写内容后 chunked 输出，**不支持** Range 续传 |
 
 ### wget 断点续传示例
@@ -50,7 +50,7 @@ GitHub 代理（`proxyGitHubWithRedirect`）会将客户端**全部请求头**�
 wget -c "https://example.com/https://github.com/owner/repo/releases/download/v1.0.0/large.bin"
 ```
 
-实现位置：`src/handlers/github.go` 第 113–118 行（转发请求头）、第 209–231 行（透传响应）。
+实现位置：`src/handlers/github.go` 的 `proxyGitHubWithRedirect`（转发请求头/响应头、重定向改写）与 `copyLimited`（流式大小限制）。
 
 ## 离线镜像 tar
 

@@ -9,7 +9,7 @@ Downloads use a **two-step flow**: `prepare` for a one-time token, then download
 
 ## Web UI
 
-Visit the EGithubAPI homepage and use the offline image feature. Leave architecture empty to prefer `linux/amd64`; if a specified architecture is unmatched, the first available platform in the multi-arch index is used.
+Visit the EGithubAPI homepage and use the offline image feature. Leave architecture empty to prefer `linux/amd64` (falling back to the first available platform if the image has no `linux/amd64`); if a specified architecture is unmatched, the request fails and lists the platforms actually available in the image rather than silently serving a different architecture.
 
 ## Image Reference Format
 
@@ -61,7 +61,7 @@ Optional parameters:
 
 | Param | Description |
 |-------|-------------|
-| `platform` | Target platform, e.g. `linux/arm64`; empty prefers `linux/amd64`; if specified but unmatched, uses the first available platform in the index |
+| `platform` | Target platform in `os/arch` or `os/arch/variant` form (e.g. `linux/arm64`); empty prefers `linux/amd64`; if specified but unmatched, returns an error listing the available platforms |
 | `tag` | Used when image has no tag, default `latest` |
 | `compressed` | Keep registry-compressed layers in tar, default `true` (recommended — see **Compressed Layers** above) |
 

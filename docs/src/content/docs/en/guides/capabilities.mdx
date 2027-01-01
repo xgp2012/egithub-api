@@ -25,16 +25,16 @@ Each layer costs at least one blob request against rate limits. No Range inside 
 
 ## GitHub / Hugging Face Downloads
 
-The GitHub proxy (`proxyGitHubWithRedirect`) forwards **all client request headers** (including `Range`) upstream and passes through **status codes and response headers** (`Content-Range`, `Accept-Ranges`, etc.) before streaming the body.
+The GitHub proxy (`proxyGitHubWithRedirect`) forwards client request headers upstream (including `Range`, minus hop-by-hop headers and `X-Forwarded-*`) and returns upstream **status codes and response headers** (`Content-Range`, `Accept-Ranges`, etc., minus hop-by-hop headers) before streaming the body.
 
 | Capability | Supported | Notes |
 |------------|-----------|-------|
 | Streaming | ✅ | Direct `io.Copy` for normal files |
 | HTTP Range / resume | ✅ | `wget -c`, `curl -C -`; 206 responses passed through |
 | Multi-connection Range | ✅ | aria2-style parallel chunks (if upstream supports Range) |
-| Redirects | ✅ | Max 20; GitHub Location URLs rewritten |
+| Redirects | ✅ | Not followed server-side; `Location` is resolved and rewritten to a proxy path for the client (403 if outside the GitHub allowlist) |
 | HTML block | ✅ | `text/html` etc. → 403 |
-| File size limit | ✅ | `[server].fileSize`, default 2GB |
+| File size limit | ✅ | `[server].fileSize`, default 2GB; checked via `Content-Length` and enforced by actual bytes while streaming, so chunked responses are covered too |
 | `.sh` / `.ps1` rewrite | ⚠️ | Full download + rewrite + chunked output; **no** Range resume |
 
 ### wget resume example
@@ -43,7 +43,7 @@ The GitHub proxy (`proxyGitHubWithRedirect`) forwards **all client request heade
 wget -c "https://example.com/https://github.com/owner/repo/releases/download/v1.0.0/large.bin"
 ```
 
-See `src/handlers/github.go` lines 113–118 (header forward) and 209–231 (response pass-through).
+See `proxyGitHubWithRedirect` in `src/handlers/github.go` (header forwarding and redirect rewriting) and `copyLimited` (streaming size limit).
 
 ## Offline image tar
 

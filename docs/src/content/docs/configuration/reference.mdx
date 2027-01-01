@@ -45,7 +45,7 @@ Docker 拉取一个镜像会请求多个 layer，每个 HTTP 请求均消耗限�
 |----|------|
 | `whiteList` | 允许代理的仓库/镜像（空=不限制） |
 | `blackList` | 禁止代理的仓库/镜像 |
-| `proxy` | 上游 SOCKS5 代理，如 `socks5://127.0.0.1:1080` 或 `socks5://user:pass@host:1080` |
+| `proxy` | 上游代理，支持 `socks5://127.0.0.1:1080`、`socks5://user:pass@host:1080`、`http://host:8080`、`https://host:8443` |
 
 仓库规则支持通配符，如 `owner/*`、`*/repo-name`。
 
@@ -87,11 +87,13 @@ Manifest 缓存 TTL 规则：
 | `latest` / `main` / `master` / `dev` / `develop` | 10 分钟 |
 | 其他 tag | `[tokenCache].defaultTTL` |
 
-上游 token 响应中的 `expires_in` 会用于 token 缓存（预留 5 分钟安全余量，最短 5 分钟）。
+上游 token 响应中的 `expires_in` 会用于 token 缓存：缓存时长取 `expires_in - 5 分钟`；若结果不足 30 秒，则按 30 秒缓存（上游给出的有效期本身不足 30 秒时按实际值缓存，不放大）。上游未提供 `expires_in` 时使用 30 分钟默认值，且没有上限封顶。短有效期不会被放大到默认值，避免回放过期令牌导致拉取认证失败。
+
+上游返回压缩编码（gzip）的 token 响应不会被写入缓存；本服务向上游请求 token 时不转发 `Accept-Encoding`，保证缓存与回放的始终是明文 JSON。
 
 ## [[nodes]]
 
-加速节点列表（本服务的其他部署地址），配置后展示在前端首页供用户切换，切换后页面生成的加速链接与 `docker pull` 示例将使用所选节点的域名。用户的选择保存在浏览器 `localStorage`（key: `node`），修改配置重启后生效。
+加速节点列表（本服务的其他部署地址），配置后展示在前端首页供用户切换，切换后页面生成的加速链接与 `docker pull` 示例将使用所选节点的域名。用户的选择保存在浏览器 `localStorage`（key: `node`）。节点列表在每次请求时从当前配置快照读取，后台保存配置后立即生效，无需重启。
 
 每个节点条目：
 
@@ -122,7 +124,7 @@ url = "https://b.example.com"
 |----|------|--------|------|
 | `enabled` | bool | `true` | 是否启用管理后台；关闭后 `/api/admin/*` 全部返回 404 |
 | `username` | string | `"admin"` | 管理员用户名 |
-| `password` | string | — | 明文密码（可选）；后台保存时自动转为 bcrypt 哈希，不会写入明文 |
+| `password` | string | — | 明文密码（可选）；后台保存时自动转为 bcrypt 哈希，不会写入明文。若设置了环境变量 `ADMIN_PASSWORD`，保存其它配置时不会把该临时密码写回文件 |
 | `passwordHash` | string | 默认密码的 bcrypt 哈希 | 密码哈希，优先于 `password`；也可直接填写 `htpasswd -bnBC 10 "" 你的密码` 生成的哈希 |
 | `sessionHours` | int | `24` | 普通登录会话有效期（小时，1-720） |
 | `rememberDays` | int | `7` | 勾选「记住我」后的会话有效期（天，1-365） |
@@ -137,7 +139,7 @@ rememberDays = 7
 ```
 
 :::note
-管理后台会将会话保存在内存中，服务重启后需要重新登录。修改管理员密码或用户名后，旧会话立即失效。
+管理后台会将会话保存在内存中，服务重启后需要重新登录。修改管理员密码或用户名后，旧会话立即失效（会话绑定创建时的凭据指纹）。禁用管理后台期间，已有会话的请求一律返回 404，但会话本身不会被删除。
 
 会话除绝对有效期外还有**空闲超时**：普通会话连续 12 小时无操作即失效；勾选「记住我」的会话空闲上限放宽到 7 天。因此「记住我」的实际可用时长取 `rememberDays` 与 7 天中的较小者，但不会因 12 小时空闲限制而提前失效。
 :::
@@ -159,9 +161,10 @@ rememberDays = 7
 
 - 保存配置会先校验，再**备份旧文件为 `config.toml.bak`** 并整体重写 `config.toml`（原文件注释会丢失），随后立即发布新配置快照，无需重启。
 - 立即生效的项：限流参数、IP 黑白名单、仓库黑白名单、上游代理、下载上限、缓存开关/TTL、Registry 映射、加速节点、友链/赞助商开关与内容。
-- 需重启进程的项：`server.host`、`server.port`、`server.enableH2C`（监听参数）。
+- 需重启进程的项：`server.host`、`server.port`、`server.enableH2C`（监听参数），以及 `server.enableFrontend`（SPA 路由在启动时一次性注册）。
+- 局部更新语义：`security` / `access` / `friends` / `sponsors` 段内的字段为「出现才覆盖」，省略的字段保持不变；显式传空串或空数组才会清空（例如只提交 `whiteList` 不会清空 `blackList`，`access.proxy` 传空串表示清除代理）。
 - Docker 部署时若将 `config.toml` 以只读方式挂载（`:ro`），后台保存会失败；如需在线保存请改为可写挂载（宿主机文件与容器内路径保持一致，例如 `./config.toml:/app/config.toml`），并确保容器内 `/app` 可写。
-- 安全模型：登录使用 `HttpOnly` + `SameSite=Lax` 会话 Cookie（HTTPS 下自动加 `Secure`），写请求校验 CSRF Token 与同源；同一 IP 5 分钟内登录失败 10 次将暂时锁定。管理后台**没有**内置多用户/角色权限，仅单个管理员账号。
+- 安全模型：登录使用 `HttpOnly` + `SameSite=Lax` 会话 Cookie（HTTPS 下自动加 `Secure`），写请求校验 CSRF Token 与同源；同一 IP 5 分钟内登录失败 10 次将锁定 2 分钟（从最近一次失败起算）。管理后台**没有**内置多用户/角色权限，仅单个管理员账号。
 
 ## HTTP 端点
 

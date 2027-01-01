@@ -39,7 +39,9 @@ var githubExps = []*regexp.Regexp{
 
 ## 增加 Docker Registry
 
-`config.toml` → `[registries."<domain>"]`（`upstream`、`authHost`、`authType`、`enabled`）。认证扩展点在 `src/handlers/docker.go` → `createUpstreamOptions()`；当前所有 Registry 均为匿名拉取。配置仅在启动时加载一次，修改后需重启。
+`config.toml` → `[registries."<domain>"]`（`upstream`、`authHost`、`authType`、`enabled`），或在管理后台 `/admin/registries` 编辑。认证扩展点在 `src/handlers/docker.go` → `createUpstreamOptions()`；当前所有 Registry 均为匿名拉取。后台保存会立即热生效；手工修改 `config.toml` 后需重启进程，或在后台点「从磁盘重载」。
+
+> Registry 集合完全由配置文件决定：解码前会清空默认值，删除的默认项不会在重启或重载后复活。
 
 ## 增加 HTTP 路由
 
@@ -59,8 +61,10 @@ var githubExps = []*regexp.Regexp{
 管理后台位于 `web/app/pages/admin/`（`/admin` 父级布局 + `login`、`force-password`、`index` 仪表盘、`config`、`registries`、`friends`、`sponsors`、`cache`），API 位于 `src/handlers/admin.go`、`admin_auth.go`、`admin_session.go`，请求统计位于 `src/utils/stats.go`。
 
 - 默认启用，默认账号 `admin` / `admin`，首次登录强制改密；配置段 `[admin]`（见 [config.toml 参考](/configuration/reference/#admin)）。
-- 认证：内存会话 + `HttpOnly` Cookie，写请求校验 `X-CSRF-Token` 与同源；登录失败按 IP 限速。
-- 保存配置：`config.Save()` 校验 → 备份 `.bak` → 原子重写 `config.toml` → 发布快照并触发 `config.OnConfigApplied` 钩子重建 HTTP 客户端、限流器、Docker 代理与镜像下载器。
+- 认证：内存会话 + `HttpOnly` Cookie，写请求校验 `X-CSRF-Token` 与同源；登录失败按 IP 限速（5 分钟内 10 次后锁定 2 分钟，从最近一次失败起算）。会话绑定凭据指纹，改密/改名后旧会话立即失效；普通会话空闲 12 小时过期，「记住我」放宽到 7 天。
+- 保存配置：`config.Save()` 在 `publishMu` 内串行执行「校验 → 备份 `.bak` → 原子重写 `config.toml` → 发布快照 → 触发 `config.OnConfigApplied` 钩子」；钩子重建 HTTP 客户端（上游代理热替换）、限流器、Docker 代理与镜像下载器。
+- 局部更新：`security` / `access` / `friends` / `sponsors` 段内字段为指针语义，缺省保持不变，显式空串/空数组才清空；只提交 `whiteList` 不会清空 `blackList`。
+- 需重启生效：`server.host`、`server.port`、`server.enableH2C`、`server.enableFrontend`。
 - 新增管理 API：在 `RegisterAdminRoutes()` 的 `api` 路由组中注册（自动带 `adminAuthRequired()` 中间件）。
 - 新增管理页面：在 `web/app/pages/admin/` 下新增 `.vue`，并在 `AdminLayout.vue` 的 `navItems` 中加入入口；管理页面通过 `useAdminGuard()` 做登录与强制改密守卫，通过 `web/app/utils/api.ts` 中的 `adminRequest` 发起请求（写请求自动附带 CSRF 头）。
 

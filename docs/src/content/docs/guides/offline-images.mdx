@@ -9,7 +9,7 @@ EGithubAPI Web 界面（`enableFrontend = true`）与 API 支持将镜像在线�
 
 ## Web 界面
 
-访问 EGithubAPI 首页，在「离线镜像」功能中输入镜像名与标签即可下载。架构选择留空时优先使用 `linux/amd64`；指定架构但匹配不到时，使用多架构索引中的第一个可用平台。
+访问 EGithubAPI 首页，在「离线镜像」功能中输入镜像名与标签即可下载。架构选择留空时优先使用 `linux/amd64`（若镜像不含该平台则回退到第一个可用平台）；指定架构但匹配不到时，请求会报错并列出该镜像实际可用的平台，不会静默改发其它架构。
 
 ## 镜像名称格式
 
@@ -61,7 +61,7 @@ curl -L -o nginx.tar "https://example.com/api/image/download?image=library/nginx
 
 | 参数 | 说明 |
 |------|------|
-| `platform` | 指定平台，如 `linux/arm64`；留空时优先 `linux/amd64`；指定但匹配不到时使用索引中第一个可用平台 |
+| `platform` | 指定平台，格式 `os/arch` 或 `os/arch/variant`（如 `linux/arm64`）；留空时优先 `linux/amd64`；指定但匹配不到时返回错误并列出可用平台 |
 | `tag` | 镜像未含 tag 时使用，默认 `latest` |
 | `compressed` | 是否保留 Registry 压缩层写入 tar，默认 `true`（建议开启，见上文「压缩层」） |
 

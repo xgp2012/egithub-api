@@ -91,3 +91,9 @@ EGithubAPI only trusts forwarding headers when the TCP connection comes from tru
 - `192.168.0.0/16`
 
 See [IP Trust](/en/security/ip-trust/) for details.
+
+## Forwarded Headers and HTTPS
+
+- `X-Forwarded-Proto`: tells the server the external scheme; it is used for the admin cookie's `Secure` flag and for the scheme of the Docker auth `Www-Authenticate` realm. If the proxy terminates TLS, set it to `$scheme` (or `https`); otherwise the realm falls back to `http://` and Docker clients request tokens over plaintext.
+- `X-Forwarded-Host`: used for admin CSRF same-origin checks and for URL rewriting inside `.sh`/`.ps1` scripts; trusted only when the TCP peer is private/loopback and validated as a plain hostname.
+- `X-Forwarded-For` / `X-Real-IP`: used for rate limiting and access-control client IPs; the proxy must **overwrite** them.

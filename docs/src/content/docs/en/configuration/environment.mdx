@@ -19,7 +19,7 @@ Environment variables override config after `config.toml` is loaded. Sections no
 | `RATE_PERIOD_HOURS` | `[rateLimit].periodHours` | Rate limit period (hours) |
 | `IP_WHITELIST` | `[security].whiteList` | Rate-limit exempt IPs, comma-separated; setting it **replaces** the file list |
 | `IP_BLACKLIST` | `[security].blackList` | Blocked IPs, comma-separated; setting it **replaces** the file list |
-| `ACCESS_PROXY` | `[access].proxy` | Upstream SOCKS5 proxy URL; set to empty string to clear |
+| `ACCESS_PROXY` | `[access].proxy` | Upstream proxy URL (`socks5://`, `socks5h://`, `http://`, `https://`); set to empty string to clear |
 | `MAX_IMAGES` | `[download].maxImages` | Max images per batch offline download |
 | `NODES` | `[[nodes]]` | Acceleration node URLs, comma-separated (names auto-derived from hostnames); setting it **replaces** the file list, empty string clears it |
 | `ADMIN_ENABLED` | `[admin].enabled` | Enable the admin panel (`true`/`false`) |

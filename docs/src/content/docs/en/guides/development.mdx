@@ -41,6 +41,8 @@ Access control: `src/utils/access_control.go` → `CheckGitHubAccess`.
 
 `config.toml` → `[registries."<domain>"]` (`upstream`, `authHost`, `authType`, `enabled`), or edit it in the admin panel (`/admin/registries`). Auth hook: `createUpstreamOptions()` in `src/handlers/docker.go`; all registries currently pull anonymously. Changes saved from the admin panel apply immediately; hand edits to `config.toml` require a restart or "Reload from disk" in the panel.
 
+> The registry set is determined entirely by the config file: defaults are cleared before decoding, so a deleted default entry does not come back after a restart or reload.
+
 ## Add HTTP routes
 
 Register in `buildRouter()` in `src/main.go`.
@@ -59,8 +61,10 @@ Register in `buildRouter()` in `src/main.go`.
 The admin panel lives in `web/app/pages/admin/` (parent `admin.vue` layout plus `login`, `force-password`, `index` dashboard, `config`, `registries`, `friends`, `sponsors`, `cache`). Its API lives in `src/handlers/admin.go`, `admin_auth.go`, `admin_session.go`; request stats in `src/utils/stats.go`.
 
 - Enabled by default with `admin` / `admin`; first login forces a password change. Config section: `[admin]` (see [config.toml Reference](/en/configuration/reference/#admin)).
-- Auth: in-memory sessions + `HttpOnly` cookie; write requests require a matching `X-CSRF-Token` header and same-origin; failed logins are throttled per IP.
-- Saving config: `config.Save()` validates → backs up to `.bak` → atomically rewrites `config.toml` → publishes the new snapshot and fires `config.OnConfigApplied` hooks to rebuild HTTP clients, the rate limiter, the Docker proxy and the image streamer.
+- Auth: in-memory sessions + `HttpOnly` cookie; write requests require a matching `X-CSRF-Token` header and same-origin; failed logins are throttled per IP (10 failures within 5 minutes → 2-minute lockout, measured from the most recent failure). Sessions are bound to a credential fingerprint, so changing the password/username invalidates old sessions; regular sessions idle out after 12 hours, "remember me" after 7 days.
+- Saving config: `config.Save()` runs serially under `publishMu`: validate → back up to `.bak` → atomically rewrite `config.toml` → publish the snapshot → fire `config.OnConfigApplied` hooks that rebuild the HTTP clients (hot-swapping the upstream proxy), rate limiter, Docker proxy and image streamer.
+- Partial updates: fields inside `security` / `access` / `friends` / `sponsors` use pointer semantics — omitted fields stay unchanged, only an explicit empty string/array clears them; submitting only `whiteList` will not clear `blackList`.
+- Restart required: `server.host`, `server.port`, `server.enableH2C`, `server.enableFrontend`.
 - Adding an admin API: register it in the `api` route group of `RegisterAdminRoutes()` (it automatically gets the `adminAuthRequired()` middleware).
 - Adding an admin page: create a `.vue` under `web/app/pages/admin/`, add an entry to `navItems` in `AdminLayout.vue`, use `useAdminGuard()` for login/forced-password guards, and call the backend via `adminRequest` in `web/app/utils/api.ts` (write requests automatically include the CSRF header).
 

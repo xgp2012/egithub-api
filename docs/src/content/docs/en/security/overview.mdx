@@ -1,4 +1,4 @@
-﻿---
+---
 title: Security Overview
 description: EGithubAPI security model, risks, and best practices.
 ---
@@ -18,7 +18,7 @@ EGithubAPI is an open proxy service — improper deployment creates abuse risk. 
 
 ## Not Built In
 
-EGithubAPI has **no** admin login, Basic Auth, API keys, or Prometheus `/metrics`. The web UI is a public SPA — security relies on network placement and configuration.
+EGithubAPI ships a built-in **admin panel** (`/admin`, enabled by default with `admin`/`admin` and a forced password change on first login; in-memory sessions plus CSRF same-origin checks), but has **no** Basic Auth, API keys, multi-user/role support, or Prometheus `/metrics`. Outside `/admin` and `/api/admin/*`, the web UI is a public SPA — security relies on network placement and configuration.
 
 ## Main Risks
 

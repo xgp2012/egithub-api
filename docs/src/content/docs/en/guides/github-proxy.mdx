@@ -1,4 +1,4 @@
-﻿---
+---
 title: GitHub Acceleration
 description: Accelerate GitHub Release, Raw, Clone, API, and Hugging Face downloads with EGithubAPI.
 ---
@@ -77,7 +77,7 @@ EGithubAPI can rewrite GitHub URLs inside `.sh` / `.ps1` install scripts (max 10
 | Limit | Description |
 |-------|-------------|
 | Web content | `text/html`, `application/xml`, etc. are blocked (403) — not for browsing GitHub pages |
-| File size | `[server].fileSize` caps single-file downloads (default 2GB) |
+| File size | `[server].fileSize` caps single-file downloads (default 2GB); checked via `Content-Length` and enforced by actual bytes while streaming, so chunked responses are covered too |
 | Repo access | `[access].whiteList` / `blackList` restrict proxied GitHub repos and Hugging Face resources |
 
 Large Release files support `wget -c` resume — see [Transfer Capabilities](/en/guides/capabilities/).

@@ -45,7 +45,7 @@ Pulling one Docker image triggers multiple layer requests — each HTTP request 
 |-----|-------------|
 | `whiteList` | Allowed repos/images (empty = no restriction) |
 | `blackList` | Blocked repos/images |
-| `proxy` | Upstream SOCKS5 proxy, e.g. `socks5://127.0.0.1:1080` or `socks5://user:pass@host:1080` |
+| `proxy` | Upstream proxy, e.g. `socks5://127.0.0.1:1080`, `socks5://user:pass@host:1080`, `http://host:8080`, `https://host:8443` |
 
 Wildcards supported: `owner/*`, `*/repo-name`.
 
@@ -87,11 +87,13 @@ Manifest cache TTL rules:
 | `latest` / `main` / `master` / `dev` / `develop` | 10 minutes |
 | Other tags | `[tokenCache].defaultTTL` |
 
-Upstream token `expires_in` is used for token cache (5-minute safety margin, minimum 5 minutes).
+Upstream token `expires_in` drives the token cache: the TTL is `expires_in - 5 minutes`; if that is under 30 seconds, 30 seconds is used (when upstream's own lifetime is under 30 seconds, its value is used as-is rather than inflated). When upstream omits `expires_in`, the default is 30 minutes, with no upper cap. A short lifetime is never inflated to the default, avoiding replay of an expired token and pull auth failures.
+
+Compressed (gzip) token responses are not cached; the service does not forward `Accept-Encoding` when requesting tokens so the cached and replayed body is always plain JSON.
 
 ## [[nodes]]
 
-List of acceleration nodes (alternative deployment addresses of this service). Once configured, they are shown on the frontend home page for users to switch between; generated accelerated links and `docker pull` examples will use the selected node's domain. The user's choice is stored in browser `localStorage` (key: `node`). Changes take effect after restart.
+List of acceleration nodes (alternative deployment addresses of this service). Once configured, they are shown on the frontend home page for users to switch between; generated accelerated links and `docker pull` examples will use the selected node's domain. The user's choice is stored in browser `localStorage` (key: `node`). The node list is read from the current config snapshot on every request, so saving from the admin panel applies immediately with no restart.
 
 Each node entry:
 
@@ -122,7 +124,7 @@ Admin panel (`/admin` and `/api/admin/*`) settings. **Enabled by default** with 
 |-----|------|---------|-------------|
 | `enabled` | bool | `true` | Enable the admin panel; when off, all `/api/admin/*` return 404 |
 | `username` | string | `"admin"` | Admin username |
-| `password` | string | — | Plaintext password (optional); converted to a bcrypt hash on save, never stored in plaintext |
+| `password` | string | — | Plaintext password (optional); converted to a bcrypt hash on save, never stored in plaintext. While `ADMIN_PASSWORD` is set in the environment, saving other config does not write that temporary password back to the file |
 | `passwordHash` | string | bcrypt hash of the default password | Password hash, takes precedence over `password` |
 | `sessionHours` | int | `24` | Regular login session lifetime (hours, 1-720) |
 | `rememberDays` | int | `7` | "Remember me" session lifetime (days, 1-365) |
@@ -137,7 +139,9 @@ rememberDays = 7
 ```
 
 :::note
-Admin sessions are kept in memory; a restart requires logging in again. Changing the password or username invalidates existing sessions immediately.
+Admin sessions are kept in memory; a restart requires logging in again. Changing the password or username invalidates existing sessions immediately (sessions are bound to the credential fingerprint captured at creation). While the admin panel is disabled, requests with an existing session are rejected with 404, but the sessions themselves are not deleted.
+
+Besides the absolute lifetime, sessions have an **idle timeout**: regular sessions expire after 12 hours without activity, while "remember me" sessions allow up to 7 days idle. So the effective "remember me" lifetime is the smaller of `rememberDays` and 7 days, and it is not cut short by the 12-hour idle limit.
 :::
 
 ## Admin Panel
@@ -157,9 +161,10 @@ Open `https://your-domain/admin` to sign in. Pages:
 
 - Saving validates first, then **backs up the old file to `config.toml.bak`** and rewrites `config.toml` as a whole (comments in the original file are lost), then publishes the new snapshot immediately — no restart needed.
 - Applied immediately: rate limit, IP lists, repository lists, upstream proxy, download limit, cache switch/TTL, registry mappings, acceleration nodes, friends/sponsors switches and content.
-- Requires a process restart: `server.host`, `server.port`, `server.enableH2C`.
+- Requires a process restart: `server.host`, `server.port`, `server.enableH2C` (listen parameters), and `server.enableFrontend` (SPA routes are registered once at startup).
+- Partial update semantics: within `security` / `access` / `friends` / `sponsors`, a field only changes when present in the request; omitted fields keep their current value, and an explicit empty string/array clears them (e.g. submitting only `whiteList` will not clear `blackList`; an empty `access.proxy` clears the proxy).
 - If `config.toml` is mounted read-only (`:ro`) in Docker, saving from the panel fails; mount it writable (e.g. `./config.toml:/app/config.toml`) and make sure `/app` is writable inside the container.
-- Security model: `HttpOnly` + `SameSite=Lax` session cookie (automatically `Secure` over HTTPS), CSRF token and same-origin checks on writes; 10 failed logins from one IP within 5 minutes trigger a temporary lockout. There is **no** multi-user or role support — a single admin account only.
+- Security model: `HttpOnly` + `SameSite=Lax` session cookie (automatically `Secure` over HTTPS), CSRF token and same-origin checks on writes; 10 failed logins from one IP within 5 minutes trigger a 2-minute lockout measured from the most recent failure. There is **no** multi-user or role support — a single admin account only.
 
 ## HTTP Endpoints
 

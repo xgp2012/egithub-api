@@ -201,7 +201,7 @@ blackList = []
 [access]                  # 仓库层：允许 / 禁止代理哪些镜像与仓库
 whiteList = []            # 为空表示不限制
 blackList = ["baduser/*"]
-proxy = ""                # 可选 socks5://127.0.0.1:1080
+proxy = ""                # 可选 socks5://127.0.0.1:1080 或 http://127.0.0.1:8080
 
 [admin]
 enabled = true

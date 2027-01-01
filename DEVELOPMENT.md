@@ -15,7 +15,7 @@ EGithubAPI 是一个轻量级、高性能的多功能加速代理服务，核心
 | 离线镜像包 | 无需本地 Docker，在线打包单镜像或批量 tar（`docker load` 兼容格式） |
 | 镜像搜索 | Web 界面 + API 搜索 Docker Hub 镜像、浏览标签 |
 | 安全防护 | IP 令牌桶限流（IPv6 按 /64）、IP 黑白名单、仓库/镜像黑白名单（通配符） |
-| 出站代理 | 可选 SOCKS5/HTTP 上游代理 |
+| 出站代理 | 可选 SOCKS5 / HTTP(S) 上游代理，支持 `socks5://`、`socks5h://`、`http://`、`https://` |
 | 管理后台 | `/admin` 独立布局：仪表盘、核心配置、Registry 映射、友链/赞助商、缓存管理；登录会话 + CSRF，保存后写回 `config.toml` 并热生效 |
 
 **总体形态**：Go 单二进制（内嵌 Nuxt 4 SPA 前端），支持 Docker 多架构镜像与 `deb` / `rpm` / `apk` 系统包分发。
@@ -70,7 +70,7 @@ EGithubAPI/
 │   ├── utils/
 │   │   ├── access_control.go   # 仓库/镜像黑白名单 + 通配符匹配
 │   │   ├── cache.go            # 通用内存缓存（manifest / token 共用，含 Stats/Clear）
-│   │   ├── http_client.go      # 全局 HTTP 客户端（含 SOCKS5 上游代理，atomic 可热替换）
+│   │   ├── http_client.go      # 全局 HTTP 客户端（含上游代理，atomic 快照 + 每次建连读取，热替换）
 │   │   ├── ratelimiter.go      # IP 令牌桶限流 + IP 黑白名单（支持原子替换限流器）
 │   │   ├── stats.go            # 进程内请求统计（总数/成功/错误/类别/耗时/Top 路径）
 │   │   └── proxy_shell.go      # .sh/.ps1 脚本内 GitHub URL 改写
@@ -157,7 +157,7 @@ gin.Default()
 ```
 main()
  ├─ config.LoadConfig()            # 默认值 → toml → 环境变量覆盖 → 校验 → atomic 快照
- ├─ utils.InitHTTPClients()        # 读 Access.Proxy → 设置 HTTP(S)_PROXY 环境变量（原生支持 socks5://）
+ ├─ utils.InitHTTPClients()        # 读 Access.Proxy → 原子更新代理地址并重建全局/搜索客户端（不再修改进程环境变量）
  ├─ utils.InitGlobalLimiter()      # 初始化 IP 限流器并 SetGlobalLimiter 发布
  ├─ handlers.InitDockerProxy() / InitImageStreamer() / InitDebouncer()
  ├─ handlers.SetAdminVersion/SetAdminServerStart；config.OnConfigApplied(热更新钩子)
@@ -198,9 +198,10 @@ main.go
 - **环境变量**：`CONFIG_PATH`、`SERVER_HOST`、`SERVER_PORT`、`ENABLE_H2C`、`ENABLE_FRONTEND`、`MAX_FILE_SIZE`、`RATE_LIMIT`、`RATE_PERIOD_HOURS`、`IP_WHITELIST`/`IP_BLACKLIST`（逗号分隔，**设置即整体替换**文件名单，不再追加）、`ACCESS_PROXY`（允许设空清除）、`MAX_IMAGES`、`NODES`（逗号分隔 URL，设置即整体替换 `[[nodes]]`，name 自动取域名，允许设空清除）、`FRIENDS_ENABLED`/`SPONSORS_ENABLED`（布尔）、`FRIENDS_DATA_DIR`/`SPONSORS_DATA_DIR`（设置即替换 dataDir）。
 - **强类型**：`server.fileSize` 为 `ByteSize`（裸整数或 `"2GB"`/`"1.5GiB"` 字符串），`tokenCache.defaultTTL` 为 `Duration`（时长字符串，加载期校验）。
 - **校验策略**：数值/枚举类错误（端口越界、非正数、非法 proxy scheme、registries.upstream 为空、node url 非法）致命；历史上可静默容忍的问题（IP 名单非法条目、非标准 authType、node name 为空/重复）仅告警。
-- **并发模型**：`LoadConfig()` 仅在启动期调用一次；快照在发布后不可变，`GetConfig()` 为单次原子读，无锁、无深拷贝、无 TTL。**调用方禁止修改返回值**（含切片/map 元素）。运行期不会自动重读 `config.toml`，修改配置需重启。
+- **并发模型**：`LoadConfig()` 仅在启动期调用一次；快照在发布后不可变，`GetConfig()` 为单次原子读，无锁、无深拷贝、无 TTL。**调用方禁止修改返回值**（含切片/map 元素）。运行期不会自动重读 `config.toml`：手工改文件后需重启进程，或在管理后台点「从磁盘重载」调用 `config.Reload()`。
 - 配置段：`[server]`、`[rateLimit]`、`[security]`（IP 层黑白名单）、`[access]`（仓库层黑白名单 + proxy）、`[download]`、`[registries.*]`（多 Registry 映射）、`[tokenCache]`、`[[nodes]]`、`[friends]` / `[sponsors]`（本地内容功能开关，见 5.7）、`[admin]`（管理后台，见 5.8）。
-- **运行期写入**（`update.go`）：`Save(cfg)` 克隆 → 管理员密码转 bcrypt 哈希 → `resolveContentDirs` → `validate` → `freeze` → 备份旧文件为 `<path>.bak` → 写临时文件 → 原子重命名 → `publish` 触发 `OnConfigApplied` 钩子。`Reload()` 走与 `LoadConfig` 相同的 `loadFromPath` 管线。`ExportTOML()` 导出脱敏配置（管理员密码/哈希与代理凭据均移除）。`ByteSize`/`Duration` 实现了 `MarshalText`，保证写回格式可被 `UnmarshalText` 对称解析。
+- **运行期写入**（`update.go`）：`Save(cfg)` 在 `publishMu` 锁内执行「克隆 → 管理员密码转 bcrypt 哈希 → `resolveContentDirs` → `validate` → `freeze` → 备份旧文件为 `<path>.bak` → 写临时文件 → 原子重命名 → `publish` 触发 `OnConfigApplied` 钩子」。`Save` / `Reload` / `LoadConfig` 共用同一把 `publishMu`，并发保存会依次基于上一轮已发布的结果，不会互相覆盖。`Reload()` 走与 `LoadConfig` 相同的 `loadFromPath` 管线。`ExportTOML()` 导出脱敏配置（管理员密码/哈希与代理凭据均移除）。`ByteSize`/`Duration` 实现了 `MarshalText`，保证写回格式可被 `UnmarshalText` 对称解析。
+- **环境变量密码不落盘**：`ADMIN_PASSWORD` 生效期间调用 `Save()`，会用 `existingPasswordHash()` 读取磁盘上原有的 `passwordHash` 写回，而不把环境变量里的临时明文哈希进 `config.toml`。这样既不会把密钥持久化到文件，也保持「env 覆盖文件」的语义。
 - **写盘回退策略**：Docker 单文件 bind mount（`-v ./config.toml:/app/config.toml`）使 `rename` 覆盖挂载点返回 `EBUSY`（跨设备为 `EXDEV`）。`writeFileAtomic` 先用同目录临时文件走原子替换；若 `rename` 报这类「目标不可替换」错误（由 `renameUnavailable` 判定），则退化为**原地截断写入**（`writeFileInPlace`），保留 `.bak` 备份并在日志打印提示。权限、磁盘满等无关错误**不会**被回退掩盖，仍原样返回。临时文件创建失败时回退到系统临时目录。
 
 ### 5.2 handlers/docker.go — Registry v2 代理
@@ -213,31 +214,42 @@ main.go
 4. `GlobalAccessController.CheckDockerAccess(imageName)` → 拒绝返回 403。
 5. 按 API 类型分派：
    - **Manifest**：缓存开启时查 `BuildManifestCacheKey` 命中直接回放；HEAD → `remote.Head`；GET → `remote.Get` 后按 TTL 写缓存。TTL 策略：digest 引用 24h、`latest/main/master/dev/develop` 10min、其他用配置 TTL。
-   - **Blob**：`remote.Layer` → `layer.Compressed()` → `io.Copy` **纯流式转发**（不落盘不缓存）。
+   - **Blob**：`remote.Layer` → `layer.Size()`；**HEAD 只回元数据**（`Content-Length`、`Docker-Content-Digest`），不下载层。GET 才 `layer.Compressed()` → `io.Copy` **纯流式转发**（不落盘不缓存）。
    - **Tags**：`remote.List` → JSON。
-6. **Token 代理**（`/token*`）：命中缓存直接回放；未命中用 `ResponseRecorder` 截获原始代理响应，解析 `expires_in`（减 300s 余量、下限 5min）后写缓存。关键改写：`rewriteAuthHeader` 把响应 `Www-Authenticate` 的 realm 统一替换为 `http://<本机>/token`，使后续 token 请求回流本代理。
+6. **Token 代理**（`/token*`）：命中缓存直接回放；未命中用 `ResponseRecorder` 截获原始代理响应后写缓存。缓存前**不转发 `Accept-Encoding`**（避免缓存 gzip 字节、回放时缺 `Content-Encoding`），并跳过上游返回压缩编码的响应；`defer` 保证 panic 时 `c.Writer` 也被还原。
+   - TTL：`ExtractTTLFromResponse` 按 `expires_in` 保守截断为 `expires_in - 5min`；结果不足 30 秒时按 30 秒缓存（上游 `expires_in` 本身不足 30 秒时按实际值缓存，不放大）。上游未给出 `expires_in` 时用 30 分钟默认值，**不再把短有效期放大成 30 分钟**，也没有上限封顶。
+   - **realm 改写**：`rewriteAuthHeader(authHeader, proxyHost, scheme)` 把 `Www-Authenticate` 中的上游认证地址改写到本机 `/token`。`scheme` 取自 `requestScheme(c)`（TLS 或来自可信反代的 `X-Forwarded-Proto: https` 才用 https，否则 http），不再固定写死 `http://`。禁用（`enabled = false`）的 Registry 不参与改写；头名用 `EqualFold` 匹配。
 
 ### 5.3 handlers/github.go — GitHub / HF 代理
 
 - **入口**：`NoRoute` 兜底 `GitHubProxyHandler`。9 条正则覆盖 `github.com`（releases/archive、blob/raw、git 协议）、`raw.githubusercontent.com`、`gist`、`api.github.com/repos`、`huggingface.co`、`cdn-lfs.hf.co`、`githubassets.com`。不匹配 → 403。
-- **重定向处理**：递归跟随上游重定向上限 20 次（超过 508）；`Location` 若仍匹配 GitHub 模式则改写为 `"/" + location` 让客户端回流本代理。
+- **URL 归一化**：按「最长前缀优先」处理 `https://`、`http://`、`https:/`、`http:/`，统一升级为 https；无协议头时自动补 `https://`。旧实现先匹配 `http:/` 会把 `http://github.com/...` 变成 `https:///github.com/...` 导致 403，现已修正并折叠多余斜杠。
+- **重定向处理**：**不再在服务端递归跟随**。响应带 `Location` 时先解析（相对路径/协议相对地址基于请求 URL 解析），若仍匹配 GitHub 模式则改写为 `"/" + 完整URL` 返回给客户端（302/301 等原状态码），`Cache-Control: no-store`；解析成功但不在白名单内返回 403；无法解析返回 502。重定向判断在复制响应头**之前**完成，避免中间 3xx 的 `Location`/`Content-Length` 残留污染最终响应。
 - **防护**：
-  - GET 响应 Content-Type 为 `text/html`、`xml` 等 → 403（不支持网页加速）；
-  - `Content-Length` 超过 `server.fileSize`（默认 2 GiB）→ 413；
+  - 响应 Content-Type 为 `text/html`、`application/xhtml+xml`、`text/xml`、`application/xml`（去空白、忽略大小写）→ 403，**对所有方法生效**（旧实现只拦 GET）；
+  - `Content-Length` 超过 `server.fileSize`（默认 2 GiB）→ 413；此外**流式转发时按实际字节数限制**（`copyLimited` 读 `limit+1` 字节判断超限并中断），chunked 响应无法再绕过限制；
+  - 请求/响应双向剥离逐跳头（`Connection`、`Keep-Alive`、`Transfer-Encoding`、`Upgrade` 等，以及 `Connection` 头中列出的自定义头）；不向上游转发客户端的 `X-Forwarded-*`；
   - 清理 CSP / Referrer-Policy / HSTS 头。
+- **Host 取值**：`.sh`/`.ps1` 脚本改写所用的 host 默认取 `c.Request.Host`；仅当 TCP 直连对端是私网/本机（`isTrustedPeer`，复用 `utils.IsTrustedProxySource`）时才采信 `X-Forwarded-Host`，并校验为合法主机名（无路径、空白、控制字符，≤253 字节），非法则回退 `Host`。
 - **脚本改写**：`.sh`/`.ps1` 结尾的 URL 调 `utils.ProcessSmart` 把内容中的 GitHub URL 改写为指向本代理；改写后删 `Content-Length`、置 chunked。
 
 ### 5.4 handlers/imagetar.go — 离线镜像打包
 
-最大的模块（约 1090 行），三层防护叠加：
+最大的模块（约 1240 行），三层防护叠加：
 
-1. **防抖 `DownloadDebouncer`**：key = 用户标识 + 内容指纹（镜像列表排序后取 MD5），单镜像窗口 5s / 批量 60s 只放行一次；用户标识取 `session_id` cookie，否则 `md5(ip+UA)`。
+1. **防抖 `DownloadDebouncer`**：key = 用户标识 + 内容指纹（镜像列表排序后取 MD5），单镜像窗口 5s / 批量 60s 只放行一次；用户标识**固定**取 `md5(ip+UA)`（`getUserID` 不再信任客户端 cookie）。
 2. **一次性下载令牌 `tokenStore`**（泛型）：32 字节 crypto/rand，TTL 2 分钟，容量上限 2000；**消费即删除**（防重放），且与 IP/UA 绑定。
-3. **流程**：`?mode=prepare` → 防抖检查（429 带 retry_after）+ 签发 token + 返回 `download_url`；正式下载必须携带有效 token。
+3. **流程**：`?mode=prepare` → 防抖检查（429 带 retry_after）+ 签发 token + 返回 `download_url`；正式下载必须携带有效 token，消费令牌后**再次调用 `CheckDockerAccess`**（token 有效期内配置可能已把镜像加入黑名单），批量下载同样逐个复查。
 
-**流式打包**：`name.ParseReference` → `remote.Get` → 多架构 index 按 `os/arch` 选平台（默认 `linux/amd64`）→ `tar.Writer` 逐层写 `layer.Compressed()`（原样透传）或 `layer.Uncompressed()` → 生成 `docker load` 兼容的 `manifest.json` + `repositories`。批量模式每镜像独立 15 分钟超时，任一失败立即中止整批。
+**流式打包**：`name.ParseReference` → `remote.Get` → 多架构 index 按 `os/arch[/variant]` 选平台（未指定时优先 `linux/amd64`）→ `tar.Writer` 逐层写 `layer.Compressed()`（原样透传）或 `layer.Uncompressed()` → 生成 `docker load` 兼容的 `manifest.json` + `repositories`。批量模式每镜像独立 15 分钟超时，任一失败立即中止整批。
 
-**错误处理约定**：`writeDownloadError` — 若响应已开始输出（tar 流进行中）则只记日志不再写响应，避免污染已发出的 tar 数据。
+**平台选择**：指定了 `platform` 但索引中没有匹配项时**直接报错并列出可用平台**（`validatePlatformSpec` 先校验 `os/arch[/variant]` 格式），不再静默回退到第一个 manifest。旧行为会让 `platform=linux/arm64` 的请求拿到 amd64 镜像，`docker load` 后无法运行且无任何提示。未指定平台时优先 `linux/amd64`；若索引中没有 `linux/amd64`，才回退到第一个带平台信息的 manifest（索引为空则报错）。
+
+**tar 内的 tag 解析**：`splitRepoTag` / `repoTagList` 用 `name` 包拆分引用，正确支持带端口的 Registry（`localhost:5000/foo/bar:v1`）与多级仓库；digest 引用的 `RepoTags` 为空，`repositories` 不再写入错误条目（旧实现用 `strings.Split(imageRef, ":")` 直接切分）。
+
+**Close 错误合并**：`streamImageLayers` / `StreamMultipleImages` 使用命名返回值 + `defer`，把 `tar.Writer.Close()` 与 `gzip.Writer.Close()` 的 flush 失败合并进返回值，避免客户端拿到截断的 tar 却收到成功响应。两个下载入口都检查 `currentImageStreamer()` 是否为 nil，为 nil 时返回「服务暂不可用」。
+
+**错误处理约定**：`writeDownloadError` — 若响应已开始输出（tar 流进行中）则只记日志不再写响应，避免污染已发出的 tar 数据；若尚未写出，则先删除 `Content-Disposition`、`Content-Encoding`、`Content-Length` 并设 `Content-Type: application/json; charset=utf-8`，再写 JSON 错误。旧实现会保留 `attachment; filename="*.tar"`，客户端把 JSON 错误当 tar 保存。
 
 ### 5.8 handlers/admin*.go — 管理后台
 
@@ -256,12 +268,12 @@ main.go
 
 **认证模型**（`admin_auth.go` + `admin_session.go`）：
 
-1. **登录** `POST /api/admin/login`：校验用户名（常量时间比较）与密码（`VerifyAdminPassword`：bcrypt 或常量时间明文比较）。同一 IP 5 分钟内失败 10 次后锁定 2 分钟（429 + `Retry-After`）。
-2. **会话**：内存 `SessionStore`（进程重启即全部失效），Cookie `egithub_admin_session` 为 `HttpOnly` + `SameSite=Lax` + 按 `X-Forwarded-Proto`/TLS 自动加 `Secure`；同时下发可被 JS 读取的 `egithub_admin_csrf`。空闲 12 小时过期，上限 256 个会话（淘汰最久未活跃）。
+1. **登录** `POST /api/admin/login`：校验用户名（常量时间比较）与密码（`VerifyAdminPassword`：bcrypt 或常量时间明文比较）。同一 IP 在 5 分钟窗口内失败 10 次后锁定 2 分钟（429 + `Retry-After`）；锁定从**最近一次失败**起算，慢速爆破同样会被拦住。失败记录表上限 10000 个 IP，并有定期清理。
+2. **会话**：内存 `SessionStore`（进程重启即全部失效），Cookie `egithub_admin_session` 为 `HttpOnly` + `SameSite=Lax` + 按 `X-Forwarded-Proto`/TLS 自动加 `Secure`；同时下发可被 JS 读取的 `egithub_admin_csrf`。空闲超时按会话类型区分：普通会话 12 小时，勾选「记住我」的会话放宽到 7 天（避免 12 小时空闲上限架空 `rememberDays`）。上限 256 个会话（淘汰最久未活跃）。
 3. **CSRF**：写请求必须携带与当前会话一致的 `X-CSRF-Token` 请求头（常量时间比较），且若存在 `Origin`/`Referer` 必须与 `Host` 同源。
 4. **首次强制改密**：默认密码为 `admin`（`AdminConfig.MustChangePassword()` 判定明文为默认/空或哈希等于默认哈希）。此时除 `GET /api/admin/me`、`POST /api/admin/password`、`POST /api/admin/logout` 外一律返回 403 `PASSWORD_CHANGE_REQUIRED`。
 5. **改密** `POST /api/admin/password`：校验当前密码与新密码强度（≥8 位、含字母和数字、≤72 字节），生成 bcrypt 哈希写回 `config.toml` 并立即生效；该用户其它会话全部失效，当前会话重新签发。
-6. **会话失效**：用户名变更、管理员被禁用后，旧会话在下次请求时即被拒绝。
+6. **会话失效**：用户名变更、管理员密码/凭据变更后，旧会话在下次请求时即被拒绝；禁用管理后台期间，带会话的请求返回 404（会话本身不删除）。会话保存创建时的 `CredentialHash`（密码哈希的 SHA-256 指纹），中间件每次请求比对当前凭据指纹。改密时调用 `DeleteByUsernameExcept(username, newSessionID)`，只保留当前重新签发的新会话。
 
 **管理 API**（除公开端点外均在 `adminAuthRequired()` 之后）：
 
@@ -273,20 +285,22 @@ main.go
 | POST | `/api/admin/password` | 修改管理员密码 |
 | GET | `/api/admin/dashboard` | 仪表盘：版本、运行时长、配置路径、缓存/请求统计、限流、Registry/节点数量等 |
 | GET | `/api/admin/stats`、POST `/api/admin/stats/reset` | 请求统计与重置 |
-| GET / PUT | `/api/admin/config` | 读取/局部更新配置（按字段覆盖，写回并热生效） |
+| GET / PUT | `/api/admin/config` | 读取/局部更新配置（按字段覆盖，写回并热生效；`security`/`access`/`friends`/`sponsors` 的字段为指针语义，见下） |
 | POST | `/api/admin/reload` | 从磁盘重新加载 `config.toml` 并热生效 |
 | GET | `/api/admin/export` | 导出脱敏 TOML（`Content-Disposition: attachment`） |
 | GET / PUT | `/api/admin/registries` | 读取/整体替换 Registry 映射（空 `authType` 归一为 `anonymous`） |
 | GET / POST / PUT / DELETE | `/api/admin/content/:kind[/:slug]` | `kind` 为 `friends` 或 `sponsors`；列表/新增/更新/删除，写入即失效内容缓存 |
 | GET / DELETE | `/api/admin/cache` | 缓存统计（total/live/expired）与清空（返回移除数量） |
 
-**内容管理**：`contentItem` DTO 统一友链与赞助商字段；新增时 slug 可省略（按名称生成，仅小写字母/数字/短横线/下划线，≤64）；写入采用临时文件 + 原子重命名，并调用 `friendLoader.invalidate()` / `sponsorLoader.invalidate()` 使前台立即看到变更。数据目录未启用时写操作返回 400。
+**局部更新语义**：`configUpdateRequest` 的段级字段（如 `security`、`access`、`friends`、`sponsors`）内部字段都是指针——**字段缺省表示保持不变**，显式空串/空数组才清空。例如只提交 `security.whiteList` 不会清空 `blackList`；`access.proxy` 传空串表示清除代理；`friends.dataDir` 传空串表示清空目录。`rateLimit`、`download` 等仍按整段替换。后端只在字段出现时覆盖，避免局部更新意外关闭安全名单。
 
-**请求统计**（`utils/stats.go`）：`RequestStatsMiddleware` 记录总数、2xx/3xx、4xx、5xx、403/429 拒绝数、累计耗时、按类别（`docker`/`image_tar`/`search`/`admin`/`api`/`static`/`frontend`/`proxy`/`health`）与 Top 10 归一化路径；纯内存、重启清零，无外部依赖。
+**内容管理**：`contentItem` DTO 统一友链与赞助商字段；新增时 slug 可省略（按名称生成，仅小写字母/数字/短横线/下划线，≤64）；写入采用临时文件 + 原子重命名，写后 `Chmod 0644`，并调用 `friendLoader.invalidate()` / `sponsorLoader.invalidate()` 使前台立即看到变更。数据目录未启用时写操作返回 400。
+
+**请求统计**（`utils/stats.go`）：`RequestStatsMiddleware` 记录总数、2xx/3xx、4xx、5xx、403/429 拒绝数、累计耗时、按类别（`docker`/`image_tar`/`search`/`admin`/`api`/`static`/`frontend`/`proxy`/`health`）与 Top 10 归一化路径；纯内存、重启清零，无外部依赖。记录动作放在 `defer` 中，handler panic 的请求同样计入（状态码 500）；`/token` 路径归一为 `/token`，避免查询串差异造成路径基数爆炸。
 
 ### 5.5 handlers/search.go — 搜索 API
 
-- 本地缓存 `Cache`：`map + RWMutex`，maxSize 1000、TTL 30min，`init()` 起 5 分钟定期清理。
+- 本地缓存 `Cache`：`map + RWMutex`，maxSize 1000、TTL 30min，`init()` 起 5 分钟定期清理。达到上限且清理过期条目后仍满时，淘汰约 1/4 旧条目，保证条目数始终受 `maxSize` 约束（旧实现清理后仍无条件插入，活跃条目会无限增长）。
 - 搜索降级：query 含 `/` 时先试 `/repositories/{ns}/` 端点，404/为空则递归降级到全局 `/search/repositories/`。
 - 标签接口最多 3 次重试、线性退避 500ms 递增；4xx（除 429）不重试。
 - 使用独立的 10s 超时搜索客户端（与全局流式客户端隔离）。
@@ -295,10 +309,10 @@ main.go
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `ratelimiter.go` | IP 令牌桶限流 | 速率 = RequestLimit/(PeriodHours*3600)，burst = RequestLimit；**IPv6 截断 /64** 防海量地址绕过；条目 2h 未访问清理，超 10000 整表重置；IP 白名单共享 `rate.Inf`；豁免 `/`、`/images`、`/search`、`/links`、`/favicon.ico`、`/assets/*` |
-| `access_control.go` | 仓库黑白名单 | 白名单非空必须命中、黑名单命中即拒；通配符支持 `ns/*`、`*/repo`、前缀 `*`；统一小写比较；镜像解析识别 registry 端口（最后一个冒号且后面无 `/`） |
-| `cache.go` | 通用内存缓存 | `sync.Map`，惰性过期 + 20min 定时清理；`[tokenCache].enabled` 单一开关同时控制 manifest 与 token 缓存 |
-| `http_client.go` | HTTP 客户端 | `globalHTTPClient` 无整体超时（大文件流式必需）、连接池 1000；`searchHTTPClient` 10s 超时；SOCKS5 经 `os.Setenv` + `ProxyFromEnvironment` 实现 |
+| `ratelimiter.go` | IP 令牌桶限流 | 速率 = RequestLimit/(PeriodHours*3600)，burst = RequestLimit；`periodHours` 拒绝 NaN/Inf 且上限 8760；**IPv6 截断 /64** 防海量地址绕过；条目 2h 未访问清理（`len(i.ips)` 在锁内读取），超 10000 整表重置；IP 白名单共享 `rate.Inf`；豁免 `/`、`/images`、`/search`、`/links`、`/admin*`、`/favicon.ico`、`/assets/*` |
+| `access_control.go` | 仓库黑白名单 | 白名单非空必须命中、黑名单命中即拒；通配符支持 `ns/*`、`*/repo`、前缀 `*`；统一小写比较；镜像解析改用 go-containerregistry 的 `name` 包（`ParseDockerImage`），正确处理 digest、带端口、多级仓库；解析失败时回退保守启发式，不会误放行 |
+| `cache.go` | 通用内存缓存 | `sync.Map`，惰性过期 + 20min 定时清理；`[tokenCache].enabled` 单一开关同时控制 manifest 与 token 缓存；条目上限 20000（超限先清过期，仍满则整体清空，防止被构造大量 key 撑爆内存） |
+| `http_client.go` | HTTP 客户端 | `globalHTTPClient` 无整体超时（大文件流式必需）、连接池 1000；`searchHTTPClient` 10s 超时；上游代理地址保存在 atomic 快照里，由 `Transport.Proxy` 函数每次建连时读取，**不再修改进程环境变量**，热更新重建客户端后立即生效；旧客户端的空闲连接在替换时关闭。支持 `socks5://`、`socks5h://`、`http://`、`https://` |
 | `proxy_shell.go` | 脚本 URL 改写 | gzip 魔数探测、10MB 上限防滥用、防递归改写（URL 已含本机 host 则跳过） |
 
 ### 5.7 handlers/content.go — 友链 / 赞助商（文件路由式本地内容）
@@ -418,6 +432,30 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 
 测试覆盖：`/ready`、前端禁用 404、单/批量下载 prepare 签发 token、批量数量上限、GitHub 域名白名单校验、`/v2/` ping、搜索缺参 400、SPA 回退；本地内容场景：`/links` SPA 路由、`/api/features` 开关、友链文件加载（非法/非 toml 文件跳过）、友链未启用 404、赞助商 tier 排序；节点 API 有/无配置。各模块另有配套单测。
 
+**回归测试文件**（与上轮审计修复一一对应，改动相关代码时请一并运行）：
+
+| 文件 | 覆盖内容 |
+|---|---|
+| `config/registries_test.go` | Registry 集合完全由配置文件决定，删除的默认项不复活 |
+| `config/env_password_test.go` | `ADMIN_PASSWORD` 生效期间保存不把明文哈希写入文件 |
+| `utils/http_client_test.go` | 上游代理热替换、旧 Transport 空闲连接回收 |
+| `utils/access_control_regression_test.go` | digest / 带端口 / 多级仓库引用不被黑白名单绕过 |
+| `handlers/admin_config_json_test.go` | 配置结构体 JSON 字段名与管理 API 契约 |
+| `handlers/admin_origin_test.go` | CSRF 同源校验与可信反代来源判断 |
+| `handlers/admin_partial_update_test.go` | 局部更新指针语义、`dataDir` 可显式清空 |
+| `handlers/admin_throttle_test.go` | 登录限速按最近一次失败计算、map 容量上限 |
+| `handlers/imagetar_regression_test.go` | 下载错误头清理、平台校验、RepoTag 解析、防抖身份 |
+| `handlers/github_regression_test.go` | URL 归一化、重定向解析/改写、流式大小限制、逐跳头剥离、Host 校验 |
+
+**验证命令**：
+
+```bash
+cd src
+go vet ./...
+go test ./... -count=1
+go test -race ./... -count=1    # handlers 约 1 分钟，CI 可只对改动模块跑
+```
+
 > 根包集成测试 `TestSearchServesSPAWhenFrontendEnabled` 依赖 `src/dist/index.html` 存在；未构建前端（只有占位 `.keep`）时该用例会失败，先 `npm run build` 即可通过。
 > 前端暂无测试框架与 lint 配置，质量门禁为 `npm run typecheck`（vue-tsc strict）+ `npm run build`。
 > 文档站质量门禁：`cd docs && npm ci && npm run build`。
@@ -436,7 +474,7 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 | 访问 `/admin` 返回 404 | `[admin].enabled=false` 或 `server.enableFrontend=false`；管理 API 同时返回 404 |
 | 管理后台保存配置报 `permission denied` / `read-only file system` | 进程对 `CONFIG_PATH` 所在目录需有写权限（需创建 `.bak` 备份与临时文件后原子重命名）；Docker 挂载 `./config.toml:/app/config.toml:ro` 为只读时无法保存，改为可写挂载或改用环境变量/手动重载 |
 | 管理后台保存报 `device or resource busy` | 单文件 bind mount 不能作为 `rename` 目标。当前版本会自动退化为原地写入并打印提示，不影响保存；若仍失败请检查挂载是否可写 |
-| 保存后部分配置未生效 | `server.host` / `server.port` / `enableH2C` 需重启进程；其余（限流、名单、代理、缓存、Registry、节点、内容开关）保存即热生效 |
+| 保存后部分配置未生效 | `server.host` / `server.port` / `enableH2C` / `enableFrontend` 需重启进程；其余（限流、名单、代理、缓存、Registry、节点、内容开关）保存即热生效 |
 | 修改密码后仍可用旧密码登录 | 检查是否设置了环境变量 `ADMIN_PASSWORD`（覆盖文件密码）；或登录会话仍有效（改密会使该用户其它会话失效，当前会话会重新签发） |
 | 管理后台写请求返回 403 `CSRF_FAILED` | 页面在改密/重新登录后需使用新的 CSRF Token；刷新页面重新登录即可。跨域访问管理后台也会被同源校验拒绝 |
 | 后台修改配置后 `config.toml` 注释丢失 | 保存时会整体重写文件（旧文件已备份为 `config.toml.bak`）；需要保留注释请直接编辑文件后用「从磁盘重载」 |
@@ -517,7 +555,7 @@ gh run watch --repo xgp2012/egithub-api --exit-status   # 跟踪进度
 
 1. **流式优先**：blob、GitHub 文件、镜像 tar 全部 `io.Copy` 直通不落盘；`WriteTimeout 30min` 与之配套；缓存命中的响应统一经 `WriteCachedResponse` / `WriteTokenResponse` 回放。
 2. **全局单例 + 运行期可替换**：`dockerProxy`、`globalImageStreamer`、`globalHTTPClient`、`searchHTTPClient` 以 `atomic.Pointer` 持有，配置热更新时重建；`GlobalCache`、`GlobalAccessController`、`SessionStore` 为普通单例，无生命周期管理（无优雅关闭）。
-3. **配置快照与热更新**：`GetConfig()` 返回不可变 `atomic.Pointer` 快照，无锁、无深拷贝；启动时 `LoadConfig()` 加载一次，管理后台 `Save()` / `Reload()` 可发布新快照并触发 `OnConfigApplied` 钩子重建运行期组件。`server.host`/`port`/`enableH2C` 仍需重启；友链/赞助商目录 5s TTL 热读。
+3. **配置快照与热更新**：`GetConfig()` 返回不可变 `atomic.Pointer` 快照，无锁、无深拷贝；启动时 `LoadConfig()` 加载一次，管理后台 `Save()` / `Reload()` 可发布新快照并触发 `OnConfigApplied` 钩子重建运行期组件。`server.host`/`port`/`enableH2C`/`enableFrontend` 仍需重启；友链/赞助商目录 5s TTL 热读。
 4. **多层防护叠加**：IP 令牌桶（全局限流）→ 下载防抖（内容指纹 + 用户标识）→ 一次性令牌（防重放、IP/UA 绑定）。
 5. **错误处理**：以"日志 + 状态码"为主，无重试（搜索模块除外，3 次重试 + 退避）；tar 流开始输出后禁止再写响应体。
 6. **gitignore**：`src/dist/`、`web/.nuxt/`、`web/.output/`、`docs/node_modules/`、`docs/dist/`、`/data/`、`/src/data/` 不入库，仅构建/运行期生成。

@@ -120,3 +120,9 @@ EGithubAPI 仅当 TCP 连接来自可信私网/本机网段时，才信任转发
 - `192.168.0.0/16`
 
 详见 [IP 信任机制](/security/ip-trust/)。
+
+## 反代与 HTTPS 相关头
+
+- `X-Forwarded-Proto`：服务端据此判断对外协议，用于管理后台 Cookie 的 `Secure` 标志，以及 Docker 认证 `Www-Authenticate` realm 的 scheme。若反代终止 TLS，请设置为 `$scheme`（或 `https`），否则 realm 会回落到 `http://`，Docker 客户端将向明文端点请求 token。
+- `X-Forwarded-Host`：用于管理后台 CSRF 同源判断与 `.sh`/`.ps1` 脚本内的 URL 改写；仅在直连对端是私网/本机时采信，并校验为合法主机名。
+- `X-Forwarded-For` / `X-Real-IP`：用于限流与访问控制的客户端 IP 判定，必须**覆盖写**。

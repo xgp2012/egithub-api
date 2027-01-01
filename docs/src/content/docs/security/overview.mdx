@@ -1,4 +1,4 @@
-﻿---
+---
 title: 安全概述
 description: EGithubAPI 安全模型、风险点与最佳实践。
 ---
@@ -18,7 +18,7 @@ EGithubAPI 作为开放代理服务，部署不当可能带来滥用风险。遵
 
 ## 未内置的能力
 
-EGithubAPI **没有**管理后台登录、Basic Auth、API Key 或 Prometheus 指标端点。Web 界面为公开 SPA，安全依赖网络层与配置策略。
+EGithubAPI 内置**管理后台**（`/admin`，默认启用，默认账号 `admin`/`admin`，首次登录强制改密；内存会话 + CSRF 同源校验），但**没有** Basic Auth、API Key 或多用户/角色权限，也没有 Prometheus `/metrics` 端点。除 `/admin` 与 `/api/admin/*` 外的 Web 界面仍是公开 SPA，安全依赖网络层与配置策略。
 
 ## 主要风险
 

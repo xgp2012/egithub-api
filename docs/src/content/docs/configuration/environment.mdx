@@ -19,7 +19,7 @@ description: EGithubAPI 支持的环境变量说明。
 | `RATE_PERIOD_HOURS` | `[rateLimit].periodHours` | 限流周期（小时） |
 | `IP_WHITELIST` | `[security].whiteList` | 限流豁免 IP，逗号分隔；设置即**整体替换**文件名单 |
 | `IP_BLACKLIST` | `[security].blackList` | 封禁 IP，逗号分隔；设置即**整体替换**文件名单 |
-| `ACCESS_PROXY` | `[access].proxy` | 上游 SOCKS5 代理地址；设为空串表示清除 |
+| `ACCESS_PROXY` | `[access].proxy` | 上游代理地址（`socks5://`、`socks5h://`、`http://`、`https://`）；设为空串表示清除 |
 | `MAX_IMAGES` | `[download].maxImages` | 批量离线镜像数量上限 |
 | `NODES` | `[[nodes]]` | 加速节点 URL，逗号分隔（name 自动取域名）；设置即**整体替换**文件节点列表，设为空串表示清空 |
 | `ADMIN_ENABLED` | `[admin].enabled` | 是否启用管理后台（`true`/`false`） |

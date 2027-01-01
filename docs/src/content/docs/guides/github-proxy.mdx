@@ -1,4 +1,4 @@
-﻿---
+---
 title: GitHub 加速
 description: 使用 EGithubAPI 加速 GitHub Release、Raw、Clone、API 与 Hugging Face 下载。
 ---
@@ -77,7 +77,7 @@ EGithubAPI 可自动改写 `.sh` / `.ps1` 安装脚本中的 GitHub URL（脚本
 | 限制 | 说明 |
 |------|------|
 | 网页内容 | `text/html`、`application/xml` 等网页类型会被拒绝（403），不能用来加速 GitHub 网页浏览 |
-| 文件大小 | `[server].fileSize` 控制单文件上限，默认 2GB |
+| 文件大小 | `[server].fileSize` 控制单文件上限，默认 2GB；既检查 `Content-Length`，也在流式转发时按实际字节数限制（chunked 响应同样受限） |
 | 仓库访问 | `[access].whiteList` / `blackList` 限制可代理的 GitHub 仓库与 Hugging Face 资源 |
 
 Release 等大文件支持 `wget -c` 断点续传，见 [传输特性](/guides/capabilities/)。
