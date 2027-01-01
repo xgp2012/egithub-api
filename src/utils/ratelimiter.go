@@ -135,9 +135,12 @@ func (i *IPRateLimiter) cleanupRoutine() {
 				expired = append(expired, ip)
 			}
 		}
+		// 必须在同一把读锁内取 len：离开锁区后 len(i.ips) 会与
+		// GetLimiter 的 map 写入并发，Go 会直接 fatal error 而非 panic。
+		overLimit := len(i.ips) > MaxIPCacheSize
 		i.mu.RUnlock()
 
-		if len(expired) > 0 || len(i.ips) > MaxIPCacheSize {
+		if len(expired) > 0 || overLimit {
 			i.mu.Lock()
 			for _, ip := range expired {
 				delete(i.ips, ip)

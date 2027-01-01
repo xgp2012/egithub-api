@@ -1,9 +1,11 @@
 package utils
 
 import (
+	"fmt"
 	"strings"
 
 	"egithubapi/config"
+	"github.com/google/go-containerregistry/pkg/name"
 )
 
 // ResourceType 资源类型
@@ -29,52 +31,87 @@ type DockerImageInfo struct {
 // GlobalAccessController 全局访问控制器实例
 var GlobalAccessController = &AccessController{}
 
-// ParseDockerImage 解析Docker镜像名称
+// ParseDockerImage 解析 Docker 镜像引用。
+//
+// 手工按 ":" 和 "/" 切分会算错三类常见引用，进而导致 [access] 黑白名单被绕过
+// 或误判：
+//   - digest 引用   ghcr.io/owner/app@sha256:abc…
+//   - 带端口的仓库   localhost:5000/owner/app
+//   - 多级仓库       ghcr.io/owner/team/app
+//
+// 因此统一交给 go-containerregistry 的 name 包解析，保证与 Registry 请求、
+// 离线打包使用同一套规则。解析失败时回退到保守的启发式结果，保证
+// 「无法解析的引用」不会被误放行。
 func (ac *AccessController) ParseDockerImage(image string) DockerImageInfo {
-	image = strings.TrimPrefix(image, "docker://")
-
-	var tag string
-	if idx := strings.LastIndex(image, ":"); idx != -1 {
-		part := image[idx+1:]
-		if !strings.Contains(part, "/") {
-			tag = part
-			image = image[:idx]
-		}
-	}
-	if tag == "" {
-		tag = "latest"
+	raw := strings.TrimSpace(strings.TrimPrefix(image, "docker://"))
+	if raw == "" {
+		return DockerImageInfo{Namespace: "library", Repository: "", Tag: "latest", FullName: "library/"}
 	}
 
-	var namespace, repository string
-	if strings.Contains(image, "/") {
-		parts := strings.Split(image, "/")
-		if len(parts) >= 2 {
-			if strings.Contains(parts[0], ".") {
-				if len(parts) >= 3 {
-					namespace = parts[1]
-					repository = parts[2]
-				} else {
-					namespace = "library"
-					repository = parts[1]
-				}
-			} else {
-				namespace = parts[0]
-				repository = parts[1]
-			}
+	info := DockerImageInfo{Tag: "latest"}
+
+	ref, err := name.ParseReference(raw, name.WithDefaultTag("latest"))
+	if err == nil {
+		// 用 repository 串判断引用类型：Digest 只有 identifier，Tag 有 tag
+		switch r := ref.(type) {
+		case name.Digest:
+			info.Tag = r.DigestStr()
+		case name.Tag:
+			info.Tag = r.TagStr()
 		}
+
+		// RepositoryStr() 形如 library/nginx、owner/team/app（已去掉 registry 前缀）
+		// 但单段仓库（如 127.0.0.1:5000/nginx）不带 library/ 前缀，
+		// 这里统一补成 Docker Hub 的 library/xxx 形式，保证黑白名单匹配一致。
+		repoStr := ref.Context().RepositoryStr()
+		if !strings.Contains(repoStr, "/") {
+			repoStr = "library/" + repoStr
+		}
+		info.FullName = repoStr
+		if idx := strings.Index(repoStr, "/"); idx != -1 {
+			info.Namespace = repoStr[:idx]
+			info.Repository = repoStr[idx+1:]
+		} else {
+			info.Namespace = "library"
+			info.Repository = repoStr
+		}
+		return info
+	}
+
+	// 解析失败：尽力从原始串还原 repository，避免空白 FullName 让
+	// 黑名单的「精确相等」判断失效。
+	repoPart := raw
+	if idx := strings.Index(repoPart, "@"); idx != -1 {
+		repoPart = repoPart[:idx]
+	}
+	// 去掉末尾 tag（最后一个冒号之后不含 "/" 才是 tag）
+	if idx := strings.LastIndex(repoPart, ":"); idx != -1 {
+		if !strings.Contains(repoPart[idx+1:], "/") {
+			info.Tag = repoPart[idx+1:]
+			repoPart = repoPart[:idx]
+		}
+	}
+	// 去掉 registry 前缀（首段含 "." 或 ":" 视为 registry）
+	if idx := strings.Index(repoPart, "/"); idx != -1 {
+		first := repoPart[:idx]
+		if strings.Contains(first, ".") || strings.Contains(first, ":") || first == "localhost" {
+			repoPart = repoPart[idx+1:]
+		}
+	}
+	repoPart = strings.Trim(repoPart, "/")
+	if repoPart == "" {
+		repoPart = raw
+	}
+	info.FullName = strings.ToLower(repoPart)
+	if idx := strings.Index(repoPart, "/"); idx != -1 {
+		info.Namespace = strings.ToLower(repoPart[:idx])
+		info.Repository = strings.ToLower(repoPart[idx+1:])
 	} else {
-		namespace = "library"
-		repository = image
+		info.Namespace = "library"
+		info.Repository = strings.ToLower(repoPart)
 	}
-
-	fullName := namespace + "/" + repository
-
-	return DockerImageInfo{
-		Namespace:  namespace,
-		Repository: repository,
-		Tag:        tag,
-		FullName:   fullName,
-	}
+	fmt.Printf("提示: 镜像引用 %q 无法被标准解析，已按 %q 做访问控制判断\n", raw, info.FullName)
+	return info
 }
 
 // CheckDockerAccess 检查Docker镜像访问权限
