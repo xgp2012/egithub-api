@@ -66,6 +66,50 @@ location / {
 
 若使用 Nginx 反代后 GitHub 加速异常，请参考 [issue #62](https://github.com/sky22333/hubproxy/issues/62#issuecomment-3219572440) 检查 `proxy_set_header Host` 等配置。
 
+## 宝塔面板（BT Panel）
+
+宝塔的「网站 → 反向代理」会生成带 `#PROXY-CONF-START` / `#PROXY-CONF-END` 标记的 `location` 块，默认值有两个需要手工修正：
+
+| 宝塔默认值 | 问题 | 应改为 |
+|---|---|---|
+| `proxy_set_header Host 127.0.0.1;` | `Host` 变成 IP，管理后台 CSRF 同源校验失败、重定向链接错误 | `proxy_set_header Host $host;` |
+| `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` | 追加模式，客户端可伪造 XFF 绕过限流 | `proxy_set_header X-Forwarded-For $remote_addr;` |
+
+反代目标必须填 `127.0.0.1:5000`（或内网地址），不能填公网 IP——服务端仅在直连对端属于私网/本机时才采信 `X-Forwarded-Host`。
+
+```nginx
+location ^~ / {
+    proxy_pass http://127.0.0.1:5000;
+
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Real-Port $remote_port;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_set_header X-Forwarded-Port $server_port;
+    proxy_set_header REMOTE-HOST $remote_addr;
+
+    proxy_connect_timeout 60s;
+    proxy_send_timeout 600s;
+    proxy_read_timeout 600s;
+
+    # 镜像 blob 与离线 tar 是大文件流式下载，关闭缓冲避免落盘
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_max_temp_file_size 0;
+    client_max_body_size 10m;
+
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+}
+```
+
+:::caution
+宝塔在面板里再次保存「反向代理」设置时，会用模板重新生成 `PROXY-CONF` 区块，把它改回 `Host 127.0.0.1` 与 `$proxy_add_x_forwarded_for`。改完后请确认这两行仍是 `$host` 与 `$remote_addr`，或改用面板的「自定义配置文件」方式维护。
+:::
+
 ## 工作原理
 
 EGithubAPI 仅当 TCP 连接来自可信私网/本机网段时，才信任转发头：

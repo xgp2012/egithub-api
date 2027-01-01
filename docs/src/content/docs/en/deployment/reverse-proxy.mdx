@@ -62,6 +62,21 @@ Admin write requests verify that the request is same-origin as a CSRF defence. B
 Port differences are ignored when comparing (`example.com` and `example.com:443` count as the same origin), so default ports need no extra handling.
 :::
 
+## BT Panel (宝塔)
+
+BT Panel's reverse-proxy feature generates a `location` block wrapped in `#PROXY-CONF-START` / `#PROXY-CONF-END`. Two of its defaults must be corrected by hand:
+
+| BT default | Problem | Change to |
+|---|---|---|
+| `proxy_set_header Host 127.0.0.1;` | `Host` becomes an IP, breaking the admin CSRF same-origin check and redirect URLs | `proxy_set_header Host $host;` |
+| `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` | Append mode lets clients spoof XFF and bypass rate limiting | `proxy_set_header X-Forwarded-For $remote_addr;` |
+
+The upstream must be `127.0.0.1:5000` (or a private address), never a public IP — the server only trusts `X-Forwarded-Host` when the TCP peer is private/loopback.
+
+:::caution
+Re-saving the reverse-proxy settings in the panel regenerates the `PROXY-CONF` block and reverts these two lines. Verify `$host` and `$remote_addr` after any change, or maintain the file via the panel's custom-config option.
+:::
+
 ### GitHub acceleration shows "invalid input"
 
 If GitHub acceleration fails behind Nginx, check `proxy_set_header Host` per [issue #62](https://github.com/sky22333/hubproxy/issues/62#issuecomment-3219572440).
