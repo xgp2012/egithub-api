@@ -89,6 +89,7 @@ EGithubAPI/
 │   └── src/content/docs/       # 中文为根，en/ 为英文镜像
 ├── packaging/                  # nfpm 打包配置 + systemd/OpenRC service + logrotate
 ├── install.sh                  # 一键安装脚本（识别包管理器下载 Release 资产）
+├── deploy-docker.sh            # 一键 Docker 部署脚本（生成 config/compose、启动、健康检查、升级）
 ├── Dockerfile                  # 三阶段构建（前端 → Go → alpine 运行时）
 ├── docker-compose.yml          # 部署编排（挂载 config.toml 与 data/ 数据目录）
 └── .github/workflows/          # release.yml（唯一发布工作流：Release + GHCR 镜像）
@@ -458,7 +459,9 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 > `Dockerfile` 的 `ARG VERSION=dev` 用于注入 `main.Version`；镜像内二进制位于 `/app/EGithubAPI`，工作目录 `/app`。
 
-**Docker Compose 部署**：`docker-compose.yml` 使用 `ghcr.io/xgp2012/egithub-api:latest`，挂载两项——`./config.toml:/app/config.toml:ro`（首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
+**Docker Compose 部署**：`docker-compose.yml` 使用 `ghcr.io/xgp2012/egithub-api:latest`，挂载两项——`./config.toml:/app/config.toml`（**可写**，管理后台保存配置需生成 `.bak` 并原子重写；首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
+
+**一键部署脚本 `deploy-docker.sh`**：面向最终用户的封装，POSIX `sh` 编写（`dash`/`bash` 均可运行），支持 `curl … | sh` 管道执行。流程：检测 docker 与 compose 插件 → 端口探测（默认 5000，占用则顺延）→ 从镜像内 `/app/config.toml` 提取模板生成配置（失败回退内置最小配置）→ 生成 `docker-compose.yml` → 建 `data/friends`、`data/sponsors` → 拉镜像 → `compose up -d`（无 compose 时回退 `docker run`）→ 轮询 `/ready` 做健康检查 → 打印访问地址与初始账号。子命令：`--status`、`--logs`、`--upgrade`、`--uninstall`、`--help`；参数：`--port`、`--dir`、`--image`、`--yes`。已加入 `.dockerignore`，不进入镜像构建上下文。
 
 ### 9.2 系统包（nfpm）
 

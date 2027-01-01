@@ -3,6 +3,30 @@ title: Docker Deployment
 description: Deploy EGithubAPI with Docker and Docker Compose.
 ---
 
+## One-line script
+
+`deploy-docker.sh` wraps all the manual steps below into a single command: detect Docker → pick a free port → generate `config.toml` and `docker-compose.yml` → create data dirs → pull the image → start → health check → print URLs and initial credentials.
+
+```bash
+# Run directly
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh | sh
+
+# Or download and run with flags
+curl -fsSL -o deploy-docker.sh https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh
+chmod +x deploy-docker.sh
+./deploy-docker.sh --port 8080 --yes
+```
+
+| Flag / subcommand | Purpose |
+|---|---|
+| `--port <port>` | Host port to publish (default 5000, auto-increments when busy) |
+| `--dir <path>` | Deployment directory (defaults to the current one) |
+| `--image <image>` | Override the image reference |
+| `--yes` | Non-interactive, accept all defaults |
+| `--status` / `--logs` | Show status / follow logs |
+| `--upgrade` | Pull the latest image and recreate the container (config and data kept) |
+| `--uninstall` | Stop and remove the container (config and data kept) |
+
 ## docker run
 
 ```bash
@@ -10,9 +34,13 @@ docker run -d \
   --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  -v ./src/config.toml:/app/config.toml:ro \
+  -v ./config.toml:/app/config.toml \
   ghcr.io/xgp2012/egithub-api
 ```
+
+:::caution
+Mount `config.toml` writable (do not add `:ro`): the admin panel writes back to this file. With a read-only mount, saving from the panel fails.
+:::
 
 ## Docker Compose
 

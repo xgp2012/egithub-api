@@ -9,6 +9,7 @@ DEVELOPMENT.md
 README.md
 LICENSE
 install.sh
+deploy-docker.sh
 docker-compose.yml
 packaging
 

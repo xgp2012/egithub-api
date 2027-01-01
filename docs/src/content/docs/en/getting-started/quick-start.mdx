@@ -3,18 +3,38 @@ title: Quick Start
 description: Run EGithubAPI in minutes with Docker or the install script.
 ---
 
-EGithubAPI supports Docker images and native package installation.
+EGithubAPI ships a one-line script, a Docker image and native packages.
 
-## Docker (Recommended)
+## One-line script (recommended)
+
+On a server with Docker installed, deploy with a single command (it picks a free port, generates the config and compose file, starts the container and runs a health check):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh | sh
+```
+
+Or download it and run with flags:
+
+```bash
+curl -fsSL -o deploy-docker.sh https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh
+chmod +x deploy-docker.sh
+./deploy-docker.sh --port 5000 --yes
+```
+
+## Docker
 
 ```bash
 docker run -d \
   --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  -v /path/to/config.toml:/app/config.toml:ro \
+  -v /path/to/config.toml:/app/config.toml \
   ghcr.io/xgp2012/egithub-api
 ```
+
+:::caution
+Mount `config.toml` writable (no `:ro`) so the admin panel can save configuration. For read-only setups, set the initial password via `ADMIN_PASSWORD`.
+:::
 
 :::tip
 [Docker Compose](/en/deployment/docker/) makes config mounting easier; log rotation is preconfigured in Compose.

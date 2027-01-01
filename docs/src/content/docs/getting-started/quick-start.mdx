@@ -3,18 +3,40 @@ title: 快速开始
 description: 使用 Docker 或安装脚本在数分钟内运行 EGithubAPI。
 ---
 
-EGithubAPI 提供 Docker 镜像与系统安装包两种主流部署方式。
+EGithubAPI 提供一键脚本、Docker 镜像与系统安装包三种部署方式。
 
-## Docker 部署（推荐）
+## 一键脚本（推荐）
+
+已装好 Docker 的服务器上，一条命令完成部署（自动选端口、生成配置与编排文件、启动并做健康检查）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh | sh
+```
+
+也可以先下载再带参数执行：
+
+```bash
+curl -fsSL -o deploy-docker.sh https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh
+chmod +x deploy-docker.sh
+./deploy-docker.sh --port 5000 --yes
+```
+
+脚本在部署完成时会打印前台、管理后台地址与初始账号（`admin` / `admin`，首次登录强制改密）。
+
+## Docker 部署
 
 ```bash
 docker run -d \
   --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  -v /path/to/config.toml:/app/config.toml:ro \
+  -v /path/to/config.toml:/app/config.toml \
   ghcr.io/xgp2012/egithub-api
 ```
+
+:::caution
+`config.toml` 必须**可写挂载**（不要加 `:ro`），否则管理后台无法保存配置。若只需要只读配置，可用环境变量 `ADMIN_PASSWORD` 设置初始密码。
+:::
 
 :::tip
 使用 [Docker Compose](/deployment/docker/) 可更方便地挂载配置文件；日志轮转已在 Compose 文件中预置。
@@ -51,6 +73,7 @@ curl http://127.0.0.1:5000/ready   # 本地健康检查
 
 ## 下一步
 
+- [一键部署脚本](/deployment/docker/)
 - [系统安装与服务管理](/getting-started/install/)
 - [Docker Compose 部署](/deployment/docker/)
 - [Docker 镜像加速用法](/guides/docker-mirror/)

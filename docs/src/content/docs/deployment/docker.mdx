@@ -3,6 +3,30 @@ title: Docker 部署
 description: 使用 Docker 与 Docker Compose 部署 EGithubAPI。
 ---
 
+## 一键脚本
+
+`deploy-docker.sh` 把下面所有手工步骤封装成一条命令：检测 Docker → 选可用端口 → 生成 `config.toml` 与 `docker-compose.yml` → 建数据目录 → 拉镜像 → 启动 → 健康检查 → 打印地址与初始账号。
+
+```bash
+# 直接执行
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh | sh
+
+# 或下载后带参数执行
+curl -fsSL -o deploy-docker.sh https://raw.githubusercontent.com/xgp2012/egithub-api/main/deploy-docker.sh
+chmod +x deploy-docker.sh
+./deploy-docker.sh --port 8080 --yes
+```
+
+| 参数 / 子命令 | 作用 |
+|---|---|
+| `--port <端口>` | 指定对外端口（默认 5000，被占用会自动顺延） |
+| `--dir <目录>` | 部署目录（默认为当前目录） |
+| `--image <镜像>` | 覆盖镜像地址 |
+| `--yes` | 非交互，全部使用默认值 |
+| `--status` / `--logs` | 查看状态 / 跟踪日志 |
+| `--upgrade` | 拉最新镜像并重建容器（配置与数据保留） |
+| `--uninstall` | 停止并删除容器（配置与数据保留） |
+
 ## docker run
 
 ```bash
@@ -10,9 +34,13 @@ docker run -d \
   --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  -v ./src/config.toml:/app/config.toml:ro \
+  -v ./config.toml:/app/config.toml \
   ghcr.io/xgp2012/egithub-api
 ```
+
+:::caution
+`config.toml` 需可写挂载（不要加 `:ro`），管理后台保存配置时要写回该文件；只读挂载时后台的「保存」会失败。
+:::
 
 ## Docker Compose
 
