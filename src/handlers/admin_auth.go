@@ -142,7 +142,7 @@ func hostWithoutPort(host string) string {
 func requestHostCandidates(c *gin.Context) []string {
 	candidates := []string{c.Request.Host}
 
-	if utils.IsTrustedProxySource(c.ClientIP()) {
+	if isTrustedProxyPeer(c) {
 		if xfh := c.GetHeader("X-Forwarded-Host"); xfh != "" {
 			// 多级反代时可能是逗号分隔列表，取第一个（最外层）
 			if idx := strings.Index(xfh, ","); idx != -1 {
@@ -153,6 +153,27 @@ func requestHostCandidates(c *gin.Context) []string {
 	}
 
 	return candidates
+}
+
+// isTrustedProxyPeer 判断 TCP 直连对端是否为可信反代（私网/本机）。
+//
+// 必须用 RemoteAddr 而非 c.ClientIP()：后者已被 gin 按 X-Forwarded-For
+// 解析成「真实客户端 IP」（公网地址），用它判断会把正常的反向代理误判为
+// 不可信来源，导致 X-Forwarded-Host 被忽略、管理后台 CSRF 误报跨站。
+func isTrustedProxyPeer(c *gin.Context) bool {
+	if c.Request == nil {
+		return false
+	}
+	peer := c.Request.RemoteAddr
+	if peer == "" {
+		// 测试或 Unix socket 场景下可能为空，按不可信处理
+		return false
+	}
+	host, _, err := net.SplitHostPort(peer)
+	if err != nil {
+		host = peer
+	}
+	return utils.IsTrustedProxySource(host)
 }
 
 // sameOrigin 校验 Origin/Referer（若存在）与站点 host 一致，防止跨站请求伪造。

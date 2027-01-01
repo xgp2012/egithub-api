@@ -145,3 +145,62 @@ func TestHostWithoutPort(t *testing.T) {
 		}
 	}
 }
+
+// TestSameOriginBehindProxyWithForwardedFor 关键回归用例。
+//
+// Nginx 用 $proxy_add_x_forwarded_for 时，X-Forwarded-For 会带上真实客户端
+// 的公网 IP，gin 的 c.ClientIP() 因此解析成公网地址。若用 ClientIP() 判断
+// 「来源是否可信」，正常的反向代理会被误判为不可信，X-Forwarded-Host 被
+// 忽略，管理后台写操作误报「跨站请求被拒绝」。
+//
+// 正确做法是依据 TCP 直连对端（RemoteAddr）判断可信性。
+func TestSameOriginBehindProxyWithForwardedFor(t *testing.T) {
+	c := newOriginCtx(
+		"https://egithub.czapi.top", // 浏览器 Origin
+		"",
+		"127.0.0.1:5000",            // Nginx 传的 Host
+		"egithub.czapi.top",         // Nginx 传的 X-Forwarded-Host
+		"127.0.0.1:54321",           // TCP 直连对端是本机（可信）
+	)
+	c.Request.Header.Set("X-Forwarded-For", "203.0.113.50") // 真实客户端公网 IP
+	if !sameOrigin(c) {
+		t.Fatal("带 X-Forwarded-For 的正常反代不应被判为跨站")
+	}
+}
+
+// TestSameOriginPublicPeerWithForwardedHost 公网直连仍不得采信 X-Forwarded-Host
+func TestSameOriginPublicPeerWithForwardedHost(t *testing.T) {
+	c := newOriginCtx(
+		"https://evil.com",
+		"",
+		"example.com",
+		"evil.com",
+		"203.0.113.5:1234", // 直连对端是公网地址，不可信
+	)
+	c.Request.Header.Set("X-Forwarded-For", "10.0.0.1") // 伪造 XFF 也不该改变判断
+	if sameOrigin(c) {
+		t.Fatal("公网直连不应采信 X-Forwarded-Host")
+	}
+}
+
+// TestIsTrustedProxyPeer 直连对端可信性判定
+func TestIsTrustedProxyPeer(t *testing.T) {
+	cases := []struct {
+		remoteAddr string
+		want       bool
+	}{
+		{"127.0.0.1:1234", true},
+		{"10.1.2.3:80", true},
+		{"172.18.0.1:5000", true},
+		{"192.168.1.10:9999", true},
+		{"203.0.113.5:1234", false},
+		{"8.8.8.8:53", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		c := newOriginCtx("", "", "example.com", "", tc.remoteAddr)
+		if got := isTrustedProxyPeer(c); got != tc.want {
+			t.Errorf("isTrustedProxyPeer(%q) = %v, want %v", tc.remoteAddr, got, tc.want)
+		}
+	}
+}
