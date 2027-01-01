@@ -176,6 +176,11 @@ func writeContentFile(dir, slug string, data []byte, invalidate func()) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("保存条目文件失败: %w", err)
 	}
+	// CreateTemp 默认 0600，其它运维工具/备份用户可能读不到内容文件；
+	// 显式设为 0644，与手工创建时的常见权限一致。
+	if err := os.Chmod(path, 0o644); err != nil {
+		log.Printf("设置内容文件 %s 权限失败: %v", path, err)
+	}
 	if invalidate != nil {
 		invalidate()
 	}
@@ -219,6 +224,12 @@ func readContentDir[T any](dir string, parse func([]byte, string) (T, error)) []
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".toml") {
 			continue
 		}
+		// 拒绝符号链接：dataDir 若可被非管理员写入，可通过链接指向
+		// 服务器任意可读文件，其内容会经 /api/friends 暴露出去。
+		if entry.Type()&os.ModeSymlink != 0 {
+			log.Printf("内容文件 %s 是符号链接，已跳过", filepath.Join(dir, entry.Name()))
+			continue
+		}
 		names = append(names, entry.Name())
 	}
 	sort.Strings(names)
@@ -227,13 +238,23 @@ func readContentDir[T any](dir string, parse func([]byte, string) (T, error)) []
 	for _, name := range names {
 		slug := strings.TrimSuffix(name, filepath.Ext(name))
 		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
+
+		// 先看大小再读：否则 dataDir 中误放一个几 GB 的文件，
+		// 每次 TTL 过期后的重新扫描都会尝试整块读入内存（且在锁内），
+		// 既可能 OOM 又会阻塞所有 /api/friends、/api/sponsors 请求。
+		info, err := os.Stat(path)
 		if err != nil {
 			log.Printf("读取内容文件 %s 失败，已跳过: %v", path, err)
 			continue
 		}
-		if len(data) > contentMaxFileSize {
-			log.Printf("内容文件 %s 超过 %d 字节上限，已跳过", path, contentMaxFileSize)
+		if info.Size() > contentMaxFileSize {
+			log.Printf("内容文件 %s 大小 %d 超过 %d 字节上限，已跳过", path, info.Size(), contentMaxFileSize)
+			continue
+		}
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			log.Printf("读取内容文件 %s 失败，已跳过: %v", path, err)
 			continue
 		}
 		item, err := parse(data, slug)

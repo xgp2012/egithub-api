@@ -104,10 +104,10 @@ func generateContentFingerprint(images []string, platform string) string {
 
 // getUserID 获取用户标识
 func getUserID(c *gin.Context) string {
-	if sessionID, err := c.Cookie("session_id"); err == nil && sessionID != "" {
-		return "session:" + sessionID
-	}
-
+	// 不要信任客户端 cookie 作为身份：本服务不签发 "session_id"，
+	// 它完全由客户端控制。旧实现优先读取该 cookie，攻击者每次换一个值
+	// 就能获得新的防抖条目，5s/60s 的下载防抖形同虚设。
+	// 统一使用 IP + User-Agent 的哈希作为稳定的用户标识。
 	ip := c.ClientIP()
 	userAgent := c.GetHeader("User-Agent")
 	if userAgent == "" {
@@ -321,11 +321,28 @@ func setDownloadHeaders(c *gin.Context, filename string, compressed bool) {
 }
 
 // writeDownloadError 仅在尚未写出响应体时返回 JSON；流已开始则只记日志，避免损坏 tar。
+//
+// 注意：调用点通常已经通过 setDownloadHeaders 设置过
+// Content-Type: application/octet-stream 与 Content-Disposition: attachment;
+// filename="*.tar"。此时若直接写 JSON，gin 只在 header 为空时才设 Content-Type，
+// 于是客户端会下载到一个扩展名是 .tar、内容却是 JSON 错误信息的文件，
+// 解压或 docker load 时报错，且很难判断是网络失败还是镜像损坏。
+// 因此写 JSON 前必须显式清掉这些「看起来像 tar」的响应头。
 func writeDownloadError(c *gin.Context, err error, message string) {
 	if c.Writer.Written() {
 		log.Printf("%s: %v", message, err)
 		return
 	}
+
+	// 清除 tar 下载相关响应头，让客户端按 JSON 处理错误。
+	// 用 Del 而非 Header(key, "")：后者仍会写出空值头，某些客户端据此
+	// 仍按附件处理。gin 的 Writer.Header() 返回底层 http.Header，可直接删。
+	h := c.Writer.Header()
+	h.Del("Content-Disposition")
+	h.Del("Content-Encoding")
+	h.Del("Content-Length")
+	h.Set("Content-Type", "application/json; charset=utf-8")
+
 	c.JSON(http.StatusInternalServerError, gin.H{"error": message + ": " + err.Error()})
 }
 
@@ -380,17 +397,31 @@ func (is *ImageStreamer) streamSingleImage(ctx context.Context, desc *remote.Des
 }
 
 // streamImageLayers 处理镜像层
-func (is *ImageStreamer) streamImageLayers(ctx context.Context, img v1.Image, writer io.Writer, options *StreamOptions, imageRef string) error {
+//
+// 使用命名返回值 + defer 合并 tar/gzip 的 Close 错误：Close 会 flush 缓冲区，
+// 失败意味着数据没能完整写出。旧实现用 `defer xxx.Close()` 丢弃了错误，
+// 客户端可能拿到被截断的 tar 却收到成功响应。
+func (is *ImageStreamer) streamImageLayers(ctx context.Context, img v1.Image, writer io.Writer, options *StreamOptions, imageRef string) (err error) {
 	var finalWriter io.Writer = writer
 
+	var gzWriter *gzip.Writer
 	if options.Compression {
-		gzWriter := gzip.NewWriter(writer)
-		defer gzWriter.Close()
+		gzWriter = gzip.NewWriter(writer)
 		finalWriter = gzWriter
 	}
 
 	tarWriter := tar.NewWriter(finalWriter)
-	defer tarWriter.Close()
+
+	defer func() {
+		if cerr := tarWriter.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("写入 tar 失败: %w", cerr)
+		}
+		if gzWriter != nil {
+			if cerr := gzWriter.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("压缩输出失败: %w", cerr)
+			}
+		}
+	}()
 
 	configFile, err := img.ConfigFile()
 	if err != nil {
@@ -509,7 +540,7 @@ func (is *ImageStreamer) streamDockerFormatWithReturn(ctx context.Context, tarWr
 
 	singleManifest := map[string]interface{}{
 		"Config":   configDigest.String() + ".json",
-		"RepoTags": []string{imageRef},
+		"RepoTags": repoTagList(imageRef),
 		"Layers": func() []string {
 			var layers []string
 			for _, digest := range layerDigests {
@@ -520,10 +551,7 @@ func (is *ImageStreamer) streamDockerFormatWithReturn(ctx context.Context, tarWr
 	}
 
 	repositories := make(map[string]map[string]string)
-	parts := strings.Split(imageRef, ":")
-	if len(parts) == 2 {
-		repoName := parts[0]
-		tag := parts[1]
+	if repoName, tag, ok := splitRepoTag(imageRef); ok {
 		repositories[repoName] = map[string]string{tag: configDigest.String()}
 	}
 
@@ -647,10 +675,13 @@ func (is *ImageStreamer) selectPlatformImage(desc *remote.Descriptor, options *S
 	}
 
 	var selectedDesc *v1.Descriptor
+	// availablePlatforms 收集清单里实际存在的平台，便于未命中时给出可操作的错误
+	availablePlatforms := make([]string, 0, len(manifest.Manifests))
 	for _, m := range manifest.Manifests {
 		if m.Platform == nil {
 			continue
 		}
+		availablePlatforms = append(availablePlatforms, formatPlatform(m.Platform))
 
 		if options.Platform != "" {
 			platformParts := strings.Split(options.Platform, "/")
@@ -675,12 +706,32 @@ func (is *ImageStreamer) selectPlatformImage(desc *remote.Descriptor, options *S
 		}
 	}
 
-	if selectedDesc == nil && len(manifest.Manifests) > 0 {
-		selectedDesc = &manifest.Manifests[0]
-	}
-
 	if selectedDesc == nil {
-		return nil, fmt.Errorf("未找到合适的平台镜像")
+		// 指定了平台却未命中：必须报错而不是静默回退到第一个 manifest。
+		// 旧实现会让 platform=linux/arm64 的请求拿到 amd64 镜像，
+		// docker load 后无法运行，且没有任何提示。
+		if options.Platform != "" {
+			if err := validatePlatformSpec(options.Platform); err != nil {
+				return nil, err
+			}
+			return nil, fmt.Errorf(
+				"该镜像不提供平台 %q，可用平台：%s",
+				options.Platform, strings.Join(availablePlatforms, ", "))
+		}
+		// 未指定平台且没有 linux/amd64：退而选择第一个可用平台，
+		// 这是「自动选择」语义下的合理默认。
+		if len(manifest.Manifests) == 0 {
+			return nil, fmt.Errorf("镜像索引为空，无法选择平台")
+		}
+		for i := range manifest.Manifests {
+			if manifest.Manifests[i].Platform != nil {
+				selectedDesc = &manifest.Manifests[i]
+				break
+			}
+		}
+		if selectedDesc == nil {
+			selectedDesc = &manifest.Manifests[0]
+		}
 	}
 
 	img, err := index.Image(selectedDesc.Digest)
@@ -689,6 +740,67 @@ func (is *ImageStreamer) selectPlatformImage(desc *remote.Descriptor, options *S
 	}
 
 	return img, nil
+}
+
+// validatePlatformSpec 校验平台字符串格式（os/arch 或 os/arch/variant）。
+func validatePlatformSpec(platform string) error {
+	parts := strings.Split(strings.TrimSpace(platform), "/")
+	if len(parts) < 2 || len(parts) > 3 {
+		return fmt.Errorf("平台格式非法 %q，应为 os/arch 或 os/arch/variant（如 linux/arm64）", platform)
+	}
+	if parts[0] == "" || parts[1] == "" {
+		return fmt.Errorf("平台格式非法 %q，os 与 arch 不能为空", platform)
+	}
+	return nil
+}
+
+// formatPlatform 将平台描述格式化为 os/arch[/variant]。
+func formatPlatform(p *v1.Platform) string {
+	if p == nil {
+		return "unknown"
+	}
+	s := p.OS + "/" + p.Architecture
+	if p.Variant != "" {
+		s += "/" + p.Variant
+	}
+	return s
+}
+
+// splitRepoTag 把镜像引用拆成「仓库名」与「tag」，用于生成 docker load
+// 所需的 manifest.json / repositories 条目。
+//
+// 不能用 strings.Split(imageRef, ":")：带端口的 registry（localhost:5000/foo/bar:v1）
+// 会被切成 3 段，digest 引用（repo@sha256:...）第二段也不是 tag。
+// 解析失败或为 digest 引用时返回 ok=false，调用方据此跳过 repositories 条目。
+func splitRepoTag(imageRef string) (repoName, tag string, ok bool) {
+	// digest 引用没有 tag 语义，不能放进 RepoTags
+	if strings.Contains(imageRef, "@") {
+		if ref, err := name.ParseReference(imageRef, name.WithDefaultTag("latest")); err == nil {
+			// 用仓库全名保证 repositories 的 key 正确
+			return ref.Context().Name(), "", false
+		}
+		return "", "", false
+	}
+
+	ref, err := name.ParseReference(imageRef, name.WithDefaultTag("latest"))
+	if err != nil {
+		return "", "", false
+	}
+	tagRef, isTag := ref.(name.Tag)
+	if !isTag {
+		return ref.Context().Name(), "", false
+	}
+	return ref.Context().Name(), tagRef.TagStr(), true
+}
+
+// repoTagList 生成 manifest.json 的 RepoTags。
+// digest 引用不是合法 tag，返回空列表，避免 docker load 拒绝该条目。
+func repoTagList(imageRef string) []string {
+	repoName, tag, ok := splitRepoTag(imageRef)
+	if !ok || tag == "" {
+		return []string{}
+	}
+	return []string{repoName + ":" + tag}
 }
 
 var globalImageStreamer atomic.Pointer[ImageStreamer]
@@ -814,7 +926,12 @@ func handleDirectImageDownload(c *gin.Context) {
 	ctx := c.Request.Context()
 	log.Printf("下载镜像: %s (平台: %s)", req.Image, formatPlatformText(req.Platform))
 
-	if err := currentImageStreamer().StreamImageToGin(ctx, req.Image, c, options); err != nil {
+	streamer := currentImageStreamer()
+	if streamer == nil {
+		writeDownloadError(c, fmt.Errorf("镜像下载器未初始化"), "服务暂不可用")
+		return
+	}
+	if err := streamer.StreamImageToGin(ctx, req.Image, c, options); err != nil {
 		writeDownloadError(c, err, "镜像下载失败")
 		return
 	}
@@ -841,6 +958,16 @@ func handleSimpleBatchDownload(c *gin.Context) {
 			return
 		}
 
+		// token 有效期 2 分钟，期间配置可能已把某个镜像加入黑名单。
+		// 与单镜像下载保持一致，在真正开始流式打包前重新校验一次，
+		// 避免在授权窗口内下载到刚被禁止的镜像。
+		for _, image := range req.Images {
+			if allowed, reason := utils.GlobalAccessController.CheckDockerAccess(image); !allowed {
+				c.JSON(http.StatusForbidden, gin.H{"error": reason})
+				return
+			}
+		}
+
 		options := &StreamOptions{
 			Platform:            req.Platform,
 			Compression:         false,
@@ -853,7 +980,12 @@ func handleSimpleBatchDownload(c *gin.Context) {
 		filename := fmt.Sprintf("batch_%d_images.tar", len(req.Images))
 		setDownloadHeaders(c, filename, options.Compression)
 
-		if err := currentImageStreamer().StreamMultipleImages(ctx, req.Images, c.Writer, options); err != nil {
+		streamer := currentImageStreamer()
+		if streamer == nil {
+			writeDownloadError(c, fmt.Errorf("镜像下载器未初始化"), "服务暂不可用")
+			return
+		}
+		if err := streamer.StreamMultipleImages(ctx, req.Images, c.Writer, options); err != nil {
 			writeDownloadError(c, err, "批量镜像下载失败")
 			return
 		}
@@ -1002,20 +1134,33 @@ func handleImageInfo(c *gin.Context) {
 }
 
 // StreamMultipleImages 批量下载多个镜像
-func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []string, writer io.Writer, options *StreamOptions) error {
+//
+// 与单镜像路径一致：用命名返回值 + defer 把 tar/gzip 的 Close 错误合并进结果，
+// 避免 flush 失败时客户端拿到截断内容却收到成功响应。
+func (is *ImageStreamer) StreamMultipleImages(ctx context.Context, imageRefs []string, writer io.Writer, options *StreamOptions) (err error) {
 	if options == nil {
 		options = &StreamOptions{UseCompressedLayers: true}
 	}
 
 	var finalWriter io.Writer = writer
+	var gzWriter *gzip.Writer
 	if options.Compression {
-		gzWriter := gzip.NewWriter(writer)
-		defer gzWriter.Close()
+		gzWriter = gzip.NewWriter(writer)
 		finalWriter = gzWriter
 	}
 
 	tarWriter := tar.NewWriter(finalWriter)
-	defer tarWriter.Close()
+
+	defer func() {
+		if cerr := tarWriter.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("写入 tar 失败: %w", cerr)
+		}
+		if gzWriter != nil {
+			if cerr := gzWriter.Close(); cerr != nil && err == nil {
+				err = fmt.Errorf("压缩输出失败: %w", cerr)
+			}
+		}
+	}()
 
 	var allManifests []map[string]interface{}
 	var allRepositories = make(map[string]map[string]string)
