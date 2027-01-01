@@ -125,6 +125,23 @@ func (c *Cache) SetWithTTL(key string, data interface{}, ttl time.Duration) {
 
 	if len(c.data) >= c.maxSize {
 		c.cleanupExpiredLocked()
+		// 清理过期项后若仍达到上限，说明缓存里都是活跃条目。
+		// 旧实现会继续插入，导致「名义上限」形同虚设、map 无限增长。
+		// 这里淘汰一部分旧条目（map 迭代顺序随机，近似随机淘汰），
+		// 保证条目数始终受 maxSize 约束。
+		if len(c.data) >= c.maxSize {
+			evict := len(c.data) / 4
+			if evict < 1 {
+				evict = 1
+			}
+			for k := range c.data {
+				delete(c.data, k)
+				evict--
+				if evict <= 0 {
+					break
+				}
+			}
+		}
 	}
 
 	c.data[key] = cacheEntry{

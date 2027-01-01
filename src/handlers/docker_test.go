@@ -135,20 +135,20 @@ enabled = true
 		t.Fatal(err)
 	}
 
-	got := rewriteAuthHeader(`Bearer realm="https://quay.io/v2/auth",service="quay.io"`, "proxy.example.com")
-	want := `Bearer realm="http://proxy.example.com/token",service="quay.io"`
+	got := rewriteAuthHeader(`Bearer realm="https://quay.io/v2/auth",service="quay.io"`, "proxy.example.com", "https")
+	want := `Bearer realm="https://proxy.example.com/token",service="quay.io"`
 	if got != want {
 		t.Fatalf("quay rewrite: got %q want %q", got, want)
 	}
 
-	got = rewriteAuthHeader(`Bearer realm="https://ghcr.io/token",service="ghcr.io"`, "proxy.example.com")
-	want = `Bearer realm="http://proxy.example.com/token",service="ghcr.io"`
+	got = rewriteAuthHeader(`Bearer realm="https://ghcr.io/token",service="ghcr.io"`, "proxy.example.com", "https")
+	want = `Bearer realm="https://proxy.example.com/token",service="ghcr.io"`
 	if got != want {
 		t.Fatalf("ghcr rewrite: got %q want %q", got, want)
 	}
 
-	got = rewriteAuthHeader(`Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`, "proxy.example.com")
-	want = `Bearer realm="http://proxy.example.com/token",service="registry.docker.io"`
+	got = rewriteAuthHeader(`Bearer realm="https://auth.docker.io/token",service="registry.docker.io"`, "proxy.example.com", "https")
+	want = `Bearer realm="https://proxy.example.com/token",service="registry.docker.io"`
 	if got != want {
 		t.Fatalf("docker hub rewrite: got %q want %q", got, want)
 	}

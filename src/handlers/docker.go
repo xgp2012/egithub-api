@@ -493,10 +493,15 @@ func proxyDockerAuthOriginal(c *gin.Context) {
 		}
 	}
 
+	scheme := requestScheme(c)
+
 	for key, values := range resp.Header {
+		if isHopByHopHeader(key) {
+			continue
+		}
 		for _, value := range values {
-			if key == "Www-Authenticate" {
-				value = rewriteAuthHeader(value, proxyHost)
+			if strings.EqualFold(key, "Www-Authenticate") {
+				value = rewriteAuthHeader(value, proxyHost, scheme)
 			}
 			c.Header(key, value)
 		}
@@ -543,8 +548,31 @@ func resolveAuthHost(service string) string {
 }
 
 // rewriteAuthHeader 将上游认证 realm 统一改写到本机 /token，避免 quay 等变成 /v2/auth 误入 Registry 路由。
-func rewriteAuthHeader(authHeader, proxyHost string) string {
-	proxyToken := "http://" + proxyHost + "/token"
+//
+// scheme 必须跟随客户端实际访问协议：固定写死 "http://" 时，即使本服务
+// 对外是 HTTPS，Docker 客户端也会被引导到明文的 token 端点，令牌可能被窃听。
+// requestScheme 判断客户端访问本服务所用的协议。
+//
+// 仅在请求来自可信反代时才采信 X-Forwarded-Proto，避免公网客户端
+// 用一个伪造头把 realm 变成它期望的 scheme。
+func requestScheme(c *gin.Context) string {
+	if c.Request.TLS != nil {
+		return "https"
+	}
+	if isTrustedPeer(c) {
+		if proto := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto"))); proto == "https" {
+			return "https"
+		}
+	}
+	return "http"
+}
+
+func rewriteAuthHeader(authHeader, proxyHost, scheme string) string {
+	if scheme != "http" && scheme != "https" {
+		scheme = "http"
+	}
+	proxyToken := scheme + "://" + proxyHost + "/token"
+	proxyBase := scheme + "://" + proxyHost
 
 	cfg := config.GetConfig()
 	for _, mapping := range cfg.Registries {
@@ -555,7 +583,7 @@ func rewriteAuthHeader(authHeader, proxyHost string) string {
 		authHeader = strings.ReplaceAll(authHeader, "https://"+mapping.AuthHost, proxyToken)
 	}
 	authHeader = strings.ReplaceAll(authHeader, "https://auth.docker.io/token", proxyToken)
-	authHeader = strings.ReplaceAll(authHeader, "https://auth.docker.io", "http://"+proxyHost)
+	authHeader = strings.ReplaceAll(authHeader, "https://auth.docker.io", proxyBase)
 
 	return authHeader
 }
