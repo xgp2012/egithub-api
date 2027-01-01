@@ -6,7 +6,7 @@
 
 
 <p align="center">
-  <img src="https://count.getloli.com/get/@LiStudioorg.EGithubAPI?theme=rule34" alt="Visitors">
+  <img src="https://count.getloli.com/get/@xgp2012.EGithubAPI?theme=rule34" alt="Visitors">
 </p>
 
 

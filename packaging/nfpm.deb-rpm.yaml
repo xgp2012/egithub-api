@@ -5,9 +5,9 @@ version: ${NFPM_VERSION}
 release: "1"
 section: net
 priority: optional
-maintainer: LiStudioorg
+maintainer: xgp2012
 description: Docker and GitHub acceleration proxy server
-vendor: LiStudioorg
+vendor: xgp2012
 homepage: https://github.com/xgp2012/egithub-api
 license: MIT
 
