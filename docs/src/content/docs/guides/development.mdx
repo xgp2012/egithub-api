@@ -3,14 +3,18 @@ title: 二次开发与构建
 description: 扩展加速域名、Registry 映射，以及从源码构建 EGithubAPI。
 ---
 
+> 完整架构、配置、API 与排障说明见仓库根目录 `DEVELOPMENT.md`；本页给出文档站内的精简版二次开发指引。
+
 ## 项目结构
 
 ```
 EGithubAPI/
-├── src/           # Go 后端（main.go、handlers、config、utils）
-├── web/           # Vue 前端 SPA
-├── Dockerfile     # 多阶段构建
-└── docs/          # 文档站
+├── src/           # Go 后端（main.go、handlers、config、utils；module: egithubapi）
+├── web/           # Nuxt 4 + Vue 3 SPA（fuxsto-design UI）
+├── docs/          # Astro Starlight 文档站（中英双语）
+├── packaging/     # nfpm 打包配置 + systemd/OpenRC/logrotate
+├── Dockerfile     # 三阶段多架构构建
+└── .github/workflows/  # release.yml / docker-ghcr.yml / docs.yml
 ```
 
 ## 增加加速 URL
@@ -27,55 +31,81 @@ var githubExps = []*regexp.Regexp{
 要求：
 
 1. 正则需含 `([^/]+)/([^/]+)` 捕获组，供 `[access]` 匹配 owner/repo
-2. 运行 `go test ./handlers/...`
+2. 运行 `cd src && go test ./handlers/...`
 3. 路由已在 `main.go` 的 `NoRoute(GitHubProxyHandler)` 注册，新域名无需加路由
+4. 若前端首页快捷输入需要支持该域名，同步 `web/app/pages/index.vue` 的 `allowedHosts`
 
 访问控制逻辑：`src/utils/access_control.go` → `CheckGitHubAccess`。
 
 ## 增加 Docker Registry
 
-`config.toml` → `[registries]`，认证扩展点在 `src/handlers/docker.go` → `createUpstreamOptions()`。
+`config.toml` → `[registries."<domain>"]`（`upstream`、`authHost`、`authType`、`enabled`）。认证扩展点在 `src/handlers/docker.go` → `createUpstreamOptions()`；当前所有 Registry 均为匿名拉取。配置仅在启动时加载一次，修改后需重启。
 
 ## 增加 HTTP 路由
 
 在 `src/main.go` → `buildRouter()` 注册。
 
+## 新增前端页面
+
+1. 在 `web/app/pages/` 新增页面，并在 `web/app/components/AppShell.vue` 的导航中加入入口
+2. 在 `src/main.go` → `registerFrontendRoutes()` 的启用与禁用分支同步注册路径
+3. 如需免限流，同步 `src/utils/ratelimiter.go` 的豁免路径列表
+4. 在 `src/main_test.go` 补充禁用 404 / 启用返回 SPA 的集成测试
+
+> Go 侧 SPA 路由是显式枚举的；未注册的路径会落入 NoRoute 的 GitHub 代理兜底并返回 403。
+
 ## 本地开发
 
 ```bash
-cd src && CONFIG_PATH=./config.toml go run .
+# 终端 1：后端（首次先建占位目录以通过 go:embed）
+cd src && mkdir -p dist && touch dist/.keep && go run .
 
+# 终端 2：前端（/api 代理到 127.0.0.1:5000）
 cd web && npm ci && npm run dev
 ```
 
-生产嵌入前端：
+生产嵌入前端（单二进制）：
 
 ```bash
-cd web && npm ci && npm run build
-# 将 dist 复制到 src/dist
-cd ../src && go build -o EGithubAPI .
+cd web && npm ci && npm run typecheck && npm run build   # 产物输出到 ../src/dist
+cd ../src && go build -ldflags="-s -w -X main.Version=dev" -trimpath -o EGithubAPI .
 ```
 
 ## Docker 构建
 
 ```bash
-docker build -t EGithubAPI:local --build-arg VERSION=1.0.0 .
+# 本地多架构构建（不推送）
+docker buildx build --platform linux/amd64,linux/arm64 -t EGithubAPI:local --build-arg VERSION=1.0.0 .
 
+# 推送到 GHCR
 docker buildx build --platform linux/amd64,linux/arm64 \
-  -t ghcr.io/your-org/egithubapi:latest \
+  -t ghcr.io/xgp2012/egithub-api:1.0.0 -t ghcr.io/xgp2012/egithub-api:latest \
   --build-arg VERSION=1.0.0 --push .
 ```
 
 | 阶段 | 镜像 | 作用 |
 |------|------|------|
-| frontend | node:24-alpine | 构建 Vue |
-| builder | golang:1.26-alpine | 编译 + UPX |
-| final | alpine | 运行时 |
+| frontend | node:24-alpine | 构建 Vue SPA |
+| builder | golang:1.26-alpine | 编译 Go + UPX 压缩 |
+| final | alpine | 运行时（二进制 + config.toml） |
 
 ## 测试与发布
 
 ```bash
-cd src && go test ./...
+cd src && go test ./...      # 单测 + 根包全栈集成测试
+cd web && npm run typecheck && npm run build
+cd docs && npm ci && npm run build
 ```
 
-CI：`.github/workflows/docker-ghcr.yml`（镜像）、`release.yml`（安装包）。
+> 根包集成测试依赖 `src/dist/index.html`，未构建前端时先执行 `web` 构建。
+
+CI（手动触发）：
+
+```bash
+gh workflow run "ghcr镜像构建" --repo xgp2012/egithub-api -f version=v1.0.0
+gh workflow run "发布二进制文件" --repo xgp2012/egithub-api -f version=v1.0.0
+```
+
+- `.github/workflows/docker-ghcr.yml`：buildx 多架构推送 `ghcr.io/xgp2012/egithub-api:{版本,latest}`（版本去掉前导 `v`）
+- `.github/workflows/release.yml`：交叉编译 amd64/arm64、UPX、nfpm 生成 deb/rpm/apk 与 tar.gz，发布 GitHub Release
+- `.github/workflows/docs.yml`：`docs/src/**` 变更或手动触发，部署文档站到 GitHub Pages

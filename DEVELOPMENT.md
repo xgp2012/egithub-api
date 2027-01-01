@@ -1,6 +1,7 @@
 # EGithubAPI 开发文档
 
 > 本文面向开发者，介绍 EGithubAPI 的整体架构、模块划分、核心设计、本地开发与构建发布流程。
+> 仓库地址：<https://github.com/xgp2012/egithub-api>　镜像地址：`ghcr.io/xgp2012/egithub-api`
 
 ## 1. 项目概述
 
@@ -34,7 +35,7 @@ EGithubAPI 是一个轻量级、高性能的多功能加速代理服务，核心
 | 前端构建 | Nuxt generate（Vite 8 + Tailwind CSS v4） | Vite ^8.3 |
 | 文档站 | Astro + Starlight（中英双语） | Astro ^7.0 |
 | 打包 | nfpm（deb/rpm/apk）、UPX、Docker buildx | — |
-| 运行环境 | Node >= 24 | — |
+| 运行环境 | Go 1.26+、Node >= 24 | — |
 
 ---
 
@@ -48,12 +49,19 @@ EGithubAPI/
 │   ├── config.toml             # 默认配置模板（也是 Docker 镜像内配置）
 │   ├── go.mod / go.sum
 │   ├── config/
-│   │   └── config.go           # 配置加载（toml + 环境变量覆盖）+ 5s TTL 缓存
+│   │   ├── config.go           # LoadConfig / GetConfig 门面 + atomic 不可变快照
+│   │   ├── model.go            # 配置结构体
+│   │   ├── defaults.go         # 内置默认值唯一来源
+│   │   ├── env.go              # 环境变量覆盖
+│   │   ├── toml.go             # TOML 解码 + 未知字段告警
+│   │   ├── types.go            # ByteSize / Duration 强类型
+│   │   └── validate.go         # 启动校验（致命错误 / 告警分级）
 │   ├── handlers/
 │   │   ├── docker.go           # Docker Registry v2 代理（/v2/*、/token*）
 │   │   ├── github.go           # GitHub / HuggingFace 代理（NoRoute 兜底）
 │   │   ├── imagetar.go         # 离线镜像流式打包下载（/api/image/*）
 │   │   ├── nodes.go            # 加速节点 API（/api/nodes，读配置 [[nodes]]）
+│   │   ├── content.go          # 友链 / 赞助商本地文件 API（/api/features、/api/friends、/api/sponsors）
 │   │   └── search.go           # Docker Hub 搜索 / 标签 API（/api/search、/api/tags）
 │   ├── utils/
 │   │   ├── access_control.go   # 仓库/镜像黑白名单 + 通配符匹配
@@ -76,7 +84,7 @@ EGithubAPI/
 ├── packaging/                  # nfpm 打包配置 + systemd/OpenRC service + logrotate
 ├── install.sh                  # 一键安装脚本（识别包管理器下载 Release 资产）
 ├── Dockerfile                  # 三阶段构建（前端 → Go → alpine 运行时）
-├── docker-compose.yml            # 部署编排（挂载 config.toml 与 data/ 数据目录）
+├── docker-compose.yml          # 部署编排（挂载 config.toml 与 data/ 数据目录）
 └── .github/workflows/          # release.yml / docker-ghcr.yml / docs.yml
 ```
 
@@ -106,21 +114,22 @@ registerFrontendRoutes(router, cfg.Server.EnableFrontend)
 **关键约束**：
 - Go 编译前必须先完成 `web/` 构建，否则 embed 失败。这是 CI 与 Dockerfile 都把前端构建放在 Go 构建之前的原因。
 - Nuxt 侧必须保持 `ssr: false`（Go 只回源 `index.html`，无 Node 运行时）与 `buildAssetsDir: 'assets/'`（Go 只映射 `/assets/*`）。
+- 前端 `src/dist` 是构建产物，不手改、不入库；改完源码必须重新 `npm run build` 并重建 Go 二进制。
 
 ### 4.2 请求路由总表
 
 | 路由 | Handler | 说明 |
 |---|---|---|
-| `GET /ready` | main.go 内置 | 健康检查（version、uptime） |
+| `GET /ready` | main.go 内置 | 健康检查（ready、service、version、uptime） |
 | `GET /api/nodes` | handlers/nodes.go | 加速节点列表（来自 `[[nodes]]` 配置，重启生效） |
 | `GET /api/search`、`GET /api/tags/:ns/:name` | handlers/search.go | Docker Hub 搜索与标签 |
-| `GET /api/image/download`、`/batch`、`/info` | handlers/imagetar.go | 离线镜像打包下载 |
+| `GET /api/image/download`、`/api/image/batch`、`/api/image/info` | handlers/imagetar.go | 离线镜像打包下载 |
 | `GET /api/features` | handlers/content.go | 友链/赞助商功能开关状态（读 `[friends]`/`[sponsors]`） |
 | `GET /api/friends`、`GET /api/sponsors` | handlers/content.go | 本地文件驱动的内容列表（未启用返回 404） |
 | `ANY /token`、`/token/*path` | handlers/docker.go | Docker 认证 token 代理（含缓存） |
 | `ANY /v2/*path` | handlers/docker.go | Docker Registry v2 代理 |
 | `NoRoute`（其余全部） | handlers/github.go | GitHub / HuggingFace 代理兜底 |
-| `/`、`/images`、`/search`、`/links`、`/assets/*` | main.go | 内嵌 SPA（可关闭） |
+| `/`、`/images`、`/search`、`/links`、`/favicon.ico`、`/assets/*` | main.go | 内嵌 SPA（可关闭） |
 
 > 前端为 Nuxt 文件式路由，但 Go 侧 SPA 路由是**显式枚举**的——新增页面必须同步 `registerFrontendRoutes`（见 6.4）。
 
@@ -130,18 +139,19 @@ registerFrontendRoutes(router, cfg.Server.EnableFrontend)
 gin.Default()
  ├─ utils.ConfigureTrustedProxies   # 信任私网段（127/8、10/8、172.16/12、192.168/16），保证 ClientIP 真实
  ├─ gin.CustomRecovery              # panic → 500 JSON
- └─ utils.RateLimitMiddleware       # IP 令牌桶限流（前端静态路径跳过）
+ └─ utils.RateLimitMiddleware       # IP 令牌桶限流（前端静态路径与 /links 跳过）
 ```
 
 ### 4.4 启动流程（main.go）
 
 ```
 main()
- ├─ config.LoadConfig()            # 默认值 → toml → 环境变量覆盖
+ ├─ config.LoadConfig()            # 默认值 → toml → 环境变量覆盖 → 校验 → atomic 快照
  ├─ utils.InitHTTPClients()        # 读 Access.Proxy → 设置 HTTP(S)_PROXY 环境变量（原生支持 socks5://）
  ├─ utils.InitGlobalLimiter()      # 初始化 IP 限流器
  ├─ handlers.InitDockerProxy() / InitImageStreamer() / InitDebouncer()
  ├─ buildRouter(cfg)               # 注册全部路由与中间件
+ ├─ precompressStaticAssets()      # 内嵌静态资源一次性 gzip 预压缩
  └─ http.Server.ListenAndServe()   # EnableH2C 时用 h2c.NewHandler 包裹
 ```
 
@@ -151,10 +161,10 @@ main()
 
 ```
 main.go
- ├─→ config     所有模块按需 GetConfig()（5s 副本缓存 + 切片深拷贝）
+ ├─→ config     LoadConfig 启动时加载一次，GetConfig() 返回不可变原子快照（无锁、无 TTL）
  ├─→ utils      InitHTTPClients / InitGlobalLimiter
  ├─→ handlers   InitDockerProxy / InitImageStreamer / InitDebouncer
- └─→ 路由层：imagetar、search、docker、github 四个 handler
+ └─→ 路由层：imagetar、search、docker、github、nodes、content
        全部经 utils.GlobalAccessController 做访问控制
        docker.go 经 utils.GlobalCache 做 manifest/token 缓存
        github.go 调 utils.ProcessSmart 改写脚本
@@ -169,12 +179,12 @@ main.go
 
 **文件划分**：`config.go`（Load/Get 门面 + atomic 快照）、`model.go`（命名结构体）、`types.go`（`ByteSize`/`Duration` 强类型）、`defaults.go`（默认值唯一来源）、`toml.go`（解码 + 未知字段告警）、`env.go`（环境变量覆盖）、`validate.go`（启动校验）。
 
-- **加载管线**：`DefaultConfig()` 内置默认值 → 按 `CONFIG_PATH` 环境变量（缺省 `./config.toml`）读 toml（文件不存在仅提示不报错；未知字段**告警不阻断**）→ `overrideFromEnv` 环境变量覆盖（非法值告警并忽略）→ `validate` 启动校验（致命错误聚合返回，启动终止）→ 切片/map 克隆后 `atomic.Pointer` 发布。
-- **环境变量**：`SERVER_HOST`、`SERVER_PORT`、`ENABLE_H2C`、`ENABLE_FRONTEND`、`MAX_FILE_SIZE`、`RATE_LIMIT`、`RATE_PERIOD_HOURS`、`IP_WHITELIST`/`IP_BLACKLIST`（逗号分隔，**设置即整体替换**文件名单，不再追加）、`ACCESS_PROXY`（允许设空清除）、`MAX_IMAGES`、`NODES`（逗号分隔 URL，设置即整体替换 `[[nodes]]`，name 自动取域名，允许设空清除）、`FRIENDS_ENABLED`/`SPONSORS_ENABLED`（布尔）、`FRIENDS_DATA_DIR`/`SPONSORS_DATA_DIR`（设置即替换 dataDir）。
-- **强类型**：`server.fileSize` 为 `ByteSize`（裸整数或 `"2GB"`/`"1.5GiB"` 字符串），`tokenCache.defaultTTL` 为 `Duration`（时长字符串，加载期校验，不再运行期静默回退）。
-- **校验策略**：数值/枚举类错误（端口越界、非正数、非法 proxy scheme、registries.upstream 为空）致命；历史上可静默容忍的问题（IP 名单非法条目、非标准 authType）仅告警——避免存量部署升级后无法启动。
-- **并发模型**：快照在两次 `LoadConfig()` 之间不可变，`GetConfig()` 为单次原子读，无锁无深拷贝。**调用方禁止修改返回值**（含切片/map 元素）。
-- 配置段：`[server]`、`[rateLimit]`、`[security]`（IP 层黑白名单）、`[access]`（仓库层黑白名单 + proxy）、`[download]`、`[registries.*]`（多 Registry 映射）、`[tokenCache]`、`[[nodes]]`（前端展示的加速节点，url 非法致命、name 留空自动取域名、url 重复告警）、`[friends]` / `[sponsors]`（本地内容功能开关，见 5.7）。
+- **加载管线**：`DefaultConfig()` 内置默认值 → 按 `CONFIG_PATH` 环境变量（缺省 `./config.toml`）读 toml（文件不存在仅提示不报错；未知字段**告警不阻断**）→ `overrideFromEnv` 环境变量覆盖（非法值告警并忽略）→ `resolveContentDirs`（dataDir 相对路径基于配置文件所在目录解析）→ `validate` 启动校验（致命错误聚合返回，启动终止）→ 切片/map 克隆后 `atomic.Pointer` 发布。
+- **环境变量**：`CONFIG_PATH`、`SERVER_HOST`、`SERVER_PORT`、`ENABLE_H2C`、`ENABLE_FRONTEND`、`MAX_FILE_SIZE`、`RATE_LIMIT`、`RATE_PERIOD_HOURS`、`IP_WHITELIST`/`IP_BLACKLIST`（逗号分隔，**设置即整体替换**文件名单，不再追加）、`ACCESS_PROXY`（允许设空清除）、`MAX_IMAGES`、`NODES`（逗号分隔 URL，设置即整体替换 `[[nodes]]`，name 自动取域名，允许设空清除）、`FRIENDS_ENABLED`/`SPONSORS_ENABLED`（布尔）、`FRIENDS_DATA_DIR`/`SPONSORS_DATA_DIR`（设置即替换 dataDir）。
+- **强类型**：`server.fileSize` 为 `ByteSize`（裸整数或 `"2GB"`/`"1.5GiB"` 字符串），`tokenCache.defaultTTL` 为 `Duration`（时长字符串，加载期校验）。
+- **校验策略**：数值/枚举类错误（端口越界、非正数、非法 proxy scheme、registries.upstream 为空、node url 非法）致命；历史上可静默容忍的问题（IP 名单非法条目、非标准 authType、node name 为空/重复）仅告警。
+- **并发模型**：`LoadConfig()` 仅在启动期调用一次；快照在发布后不可变，`GetConfig()` 为单次原子读，无锁、无深拷贝、无 TTL。**调用方禁止修改返回值**（含切片/map 元素）。运行期不会自动重读 `config.toml`，修改配置需重启。
+- 配置段：`[server]`、`[rateLimit]`、`[security]`（IP 层黑白名单）、`[access]`（仓库层黑白名单 + proxy）、`[download]`、`[registries.*]`（多 Registry 映射）、`[tokenCache]`、`[[nodes]]`、`[friends]` / `[sponsors]`（本地内容功能开关，见 5.7）。
 
 ### 5.2 handlers/docker.go — Registry v2 代理
 
@@ -223,7 +233,7 @@ main.go
 
 | 文件 | 职责 | 关键点 |
 |---|---|---|
-| `ratelimiter.go` | IP 令牌桶限流 | 速率 = RequestLimit/(PeriodHours*3600)，burst = RequestLimit；**IPv6 截断 /64** 防海量地址绕过；条目 2h 未访问清理，超 10000 整表重置；IP 白名单共享 `rate.Inf`；前端静态路径跳过 |
+| `ratelimiter.go` | IP 令牌桶限流 | 速率 = RequestLimit/(PeriodHours*3600)，burst = RequestLimit；**IPv6 截断 /64** 防海量地址绕过；条目 2h 未访问清理，超 10000 整表重置；IP 白名单共享 `rate.Inf`；豁免 `/`、`/images`、`/search`、`/links`、`/favicon.ico`、`/assets/*` |
 | `access_control.go` | 仓库黑白名单 | 白名单非空必须命中、黑名单命中即拒；通配符支持 `ns/*`、`*/repo`、前缀 `*`；统一小写比较；镜像解析识别 registry 端口（最后一个冒号且后面无 `/`） |
 | `cache.go` | 通用内存缓存 | `sync.Map`，惰性过期 + 20min 定时清理；`[tokenCache].enabled` 单一开关同时控制 manifest 与 token 缓存 |
 | `http_client.go` | HTTP 客户端 | `globalHTTPClient` 无整体超时（大文件流式必需）、连接池 1000；`searchHTTPClient` 10s 超时；SOCKS5 经 `os.Setenv` + `ProxyFromEnvironment` 实现 |
@@ -235,7 +245,7 @@ main.go
 
 - **友链字段**：`name`、`url`（必填）；`description`、`avatar`（可选）。按文件名排序。
 - **赞助商字段**：`name`、`url`（必填）；`logo`、`description`、`tier`（可选，排序权重，数字越小越靠前，缺省 0，同 tier 按文件名排序）。
-- **热加载**：`contentLoader[T]` 泛型加载器，5s TTL 缓存（与 config 副本缓存机制对齐），缓存以 dataDir 为键——切换目录立即失效。返回浅拷贝防止调用方污染缓存。
+- **热加载**：`contentLoader[T]` 泛型加载器，5s TTL 缓存（配置快照本身不热读，但内容目录每 5s 重新扫描），缓存以 dataDir 为键——切换目录立即失效。返回浅拷贝防止调用方污染缓存。
 - **dataDir 解析**：相对路径统一基于**配置文件所在目录**解析（deb → `/etc/EGithubAPI/data/...`、Docker → `/app/data/...`、本地开发 → `src/data/...`），在 `LoadConfig` 的 `resolveContentDirs` 中完成，快照内保存绝对路径。Docker Compose 已挂载 `./data:/app/data`，宿主机直接在 `./data/friends/`、`./data/sponsors/` 下维护数据文件。
 - **API**：`/api/features` 返回两功能开关；`/api/friends`、`/api/sponsors` 在功能关闭时返回 404（`code: FEATURE_DISABLED`），前端据此隐藏导航入口与首页区块。
 - **默认关闭**：`enabled = false`，需在配置文件或环境变量中显式开启。
@@ -247,10 +257,10 @@ main.go
 ### 6.1 技术与结构
 
 - **Nuxt 4**（`ssr: false` 纯 SPA，Nuxt 4 默认 `app/` 目录结构）+ **fuxsto-design**（zinc 单色、Tailwind CSS v4 组件库，样式自包含、暗色模式开箱即用）+ lucide-vue-next 图标，无状态管理库，`app/utils/api.ts` 为唯一 API 封装（fetch + JSON 错误解析 + `ApiError`）。
-- 3 条核心文件式路由：`/`（GitHub 加速）、`/images`（离线镜像下载）、`/search`（镜像搜索/标签浏览），另有 `/links`（友情链接，按 `[friends].enabled` 条件渲染导航入口），页面内 `useHead` 设置标题。
+- 4 条文件式路由：`/`（GitHub 加速）、`/images`（离线镜像下载）、`/search`（镜像搜索/标签浏览）、`/links`（友情链接，按 `[friends].enabled` 条件渲染导航入口），页面内 `useHead` 设置标题。
 - 样式入口 `app/assets/css/main.css`：`@import "tailwindcss"; @import "fuxsto-design/styles";`（库自带 `@theme` 桥接与 `dark:` 变体，消费方无需为其配置 Tailwind 扫描）。
-- 暗色模式：`useTheme` 组合式函数切换 `html.dark` + `localStorage`（key: `theme`），`app.head` 内联脚本在挂载前应用主题避免闪白。
-- 加速节点：`useNodes` 组合式函数拉取 `/api/nodes`（失败静默降级为当前站点），选中节点写入 `localStorage`（key: `node`）；`origin`/`host` 计算属性供页面生成加速链接，由 `NodeSwitcher` 组件在首页渲染切换器（节点列表为空时不渲染）。
+- 暗色模式：`useTheme` 组合式函数切换 `html.dark` + `localStorage`（key: `theme`，读写异常均吞掉降级），`app.head` 内联脚本在挂载前应用主题避免闪白。
+- 加速节点：`useNodes` 组合式函数拉取 `/api/nodes`（失败静默降级为当前站点），选中节点写入 `localStorage`（key: `node`）；`origin`/`host` 计算属性供页面生成加速链接，默认站点 origin 取 `window.location.origin`（遵循当前协议，不强制 https）；由 `NodeSwitcher` 组件在首页渲染切换器（节点列表为空时不渲染）。
 - 功能开关：`useFeatures` 组合式函数拉取 `/api/features`（`useState` 跨组件共享单次请求，失败按全部关闭处理）；`AppShell` 依据 `friends` 开关决定是否渲染「友情链接」导航项，首页 `SponsorsSection` 组件依据 `/api/sponsors` 是否有数据决定区块显隐（未启用 404 / 无数据均不渲染）。
 - 开发期 `nitro.devProxy`：`/api` → `http://127.0.0.1:5000`；生产期同源由 Gin 直接服务。
 - 构建产物输出 `../src/dist`（`nuxt generate`：index.html + assets/ + favicon.ico），被 Go embed。
@@ -269,11 +279,13 @@ main.go
 - **UI 组件**：统一使用 fuxsto-design，按子路径导入以获得最优 tree-shaking：`import Button from 'fuxsto-design/button'`。全局反馈用 `Message`（`fuxsto-design/message`），错误提示用 `Alert`，加载态优先用组件自带 `loading` prop（如 Button/Input）。
 - **自动导入**：`app/components/*`（页面模板直接用）、`app/composables/*`、`app/utils/*` 的具名导出（Nuxt 约定）；但跨文件引用 `app/utils/api.ts` 建议显式 `import ... from '~/utils/api'`（类型必须显式导入）。
 - **格式化工具**：`app/utils/format.ts`（`formatNumber` / `formatSize` / `formatArchs` / `formatTimeAgo` / `copyText` / `errorMessage`）。
-- **浏览器 API**：`window` / `document` 仅在事件回调或 `onMounted` 中使用（`ssr: false` 下组件不会在服务端执行，但 prerender 的 shell 阶段也要避免顶层副作用）。
+- **浏览器 API**：`window` / `document` / `localStorage` / `matchMedia` 仅在事件回调、`onMounted` 或带 `import.meta.client` 守卫的代码中使用，并对存储访问做 try/catch 降级。
+- **异步竞态**：搜索、标签等可重复触发的请求使用自增序号（`searchSeq`/`tagSeq`）丢弃过期响应；搜索页用 `activeQuery` 区分路由变化与自身发起的搜索，避免 `onSearch` + `watch` 重复请求。
+- **分页器**：`fuxsto-design` 的 `Pagination` 默认开启每页条数选择（`showSizeChanger`），`change(page, pageSize)` 第二个参数是用户选择的新条数；页面必须用 `v-model:page-size` 绑定响应式变量并在请求中读取它，不能写死常量。
 
 ### 6.4 ⚠️ 新增/修改前端路由必须同步 Go 侧
 
-Go 只显式注册了 `/`、`/images`、`/search`、`/links` 四条 SPA 路由（`src/main.go` 的 `registerFrontendRoutes`）。新增页面（如 `/about` → `app/pages/about.vue`）后，其余未注册路径会落入 NoRoute 的 GitHub 代理兜底（403）。**必须同步修改 `registerFrontendRoutes` 并补充 `main_test.go` 用例**；同理，前端资源约定 `buildAssetsDir: 'assets/'` 不可随意更改。
+Go 只显式注册了 `/`、`/images`、`/search`、`/links` 四条 SPA 路由（`src/main.go` 的 `registerFrontendRoutes`）。新增页面（如 `/about` → `app/pages/about.vue`）后，其余未注册路径会落入 NoRoute 的 GitHub 代理兜底（403）。**必须同步修改 `registerFrontendRoutes`、`ratelimiter.go` 的豁免路径列表并补充 `main_test.go` 用例**；同理，前端资源约定 `buildAssetsDir: 'assets/'` 不可随意更改。
 
 ---
 
@@ -288,7 +300,7 @@ Go 只显式注册了 `/`、`/images`、`/search`、`/links` 四条 SPA 路由�
 | `searchImages(q, page, pageSize)` | `GET /api/search?q=&page=&page_size=` | 镜像搜索 |
 | `fetchTags(ns, name, page, pageSize)` | `GET /api/tags/{ns}/{name}?page=&page_size=` | 标签分页（含架构/os/size） |
 | `prepareSingleDownload(...)` | `GET /api/image/download?mode=prepare&...` | 返回一次性 `download_url` |
-| `prepareBatchDownload(...)` | `POST /api/image/batch?mode=prepare` | 批量离线包准备 |
+| `prepareBatchDownload(...)` | `POST /api/image/batch?mode=prepare` | 批量离线包准备（`platform` 自动去首尾空格） |
 | `fetchImageInfo(image)` | `GET /api/image/info?image=` | digest、mediaType、平台列表 |
 
 ---
@@ -297,15 +309,15 @@ Go 只显式注册了 `/`、`/images`、`/search`、`/links` 四条 SPA 路由�
 
 ### 8.1 环境要求
 
-- Go 1.26+、Node >= 24
+- Go 1.26+、Node >= 24（npm）
 
 ### 8.2 后端开发（使用 Nuxt devProxy，无需构建前端）
 
-```text
+```bash
 # 终端 1：启动后端（首次需创建空的 src/dist 目录以通过 embed 校验）
 cd src
-mkdir dist 2>nul & type nul > dist\.keep     # Windows (cmd)
-# mkdir -p dist && touch dist/.keep          # Linux / macOS
+mkdir -p dist && touch dist/.keep        # Linux / macOS
+# Windows: mkdir dist & type nul > dist\.keep
 go run .
 
 # 终端 2：启动前端 dev server（/api 自动代理到 127.0.0.1:5000）
@@ -314,13 +326,15 @@ npm ci
 npm run dev
 ```
 
+> `src/dist` 仅含 `.keep` 时，`GET /` 等 SPA 路由会返回 404，但 `/api/*`、`/v2/*`、`/token*` 与 GitHub 代理均可用；如需在开发期访问 SPA 页面，先执行一次 `cd web && npm run build`。
+
 ### 8.3 完整构建（单二进制）
 
 ```bash
 # 必须先构建前端，否则 go:embed 失败
 cd web && npm ci && npm run typecheck && npm run build   # nuxt generate，产物 → src/dist
 cd ../src
-go build -ldflags="-s -w -X main.Version=dev" .
+go build -ldflags="-s -w -X main.Version=dev" -trimpath -o EGithubAPI .
 ```
 
 ### 8.4 运行测试
@@ -330,9 +344,11 @@ cd src
 go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 ```
 
-测试覆盖 8 个集成场景：`/ready`、前端禁用 404、单/批量下载 prepare 签发 token、批量数量上限、GitHub 域名白名单校验、`/v2/` ping、搜索缺参 400、SPA 回退；以及本地内容功能场景：`/links` SPA 路由、`/api/features` 开关、友链文件加载（非法/非 toml 文件跳过）、友链未启用 404、赞助商 tier 排序。各模块另有配套单测。
+测试覆盖：`/ready`、前端禁用 404、单/批量下载 prepare 签发 token、批量数量上限、GitHub 域名白名单校验、`/v2/` ping、搜索缺参 400、SPA 回退；本地内容场景：`/links` SPA 路由、`/api/features` 开关、友链文件加载（非法/非 toml 文件跳过）、友链未启用 404、赞助商 tier 排序；节点 API 有/无配置。各模块另有配套单测。
 
-> 前端暂无测试框架与 lint 配置，质量门禁为 `npm run typecheck`（vue-tsc strict）+ `npm run build`（构建失败即回退）。
+> 根包集成测试 `TestSearchServesSPAWhenFrontendEnabled` 依赖 `src/dist/index.html` 存在；未构建前端（只有占位 `.keep`）时该用例会失败，先 `npm run build` 即可通过。
+> 前端暂无测试框架与 lint 配置，质量门禁为 `npm run typecheck`（vue-tsc strict）+ `npm run build`。
+> 文档站质量门禁：`cd docs && npm ci && npm run build`。
 
 ### 8.5 常见问题排查
 
@@ -344,6 +360,7 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 | 访问新增前端页面返回 403 | 路径未在 `registerFrontendRoutes` 注册，落入 GitHub 代理兜底，见 6.4 |
 | Docker 镜像内配置不生效 | 挂载路径必须覆盖 `/app/config.toml`；镜像内缺省配置是 `src/config.toml` 模板 |
 | 友链/赞助商页面为空或导航不显示 | 检查 `[friends]`/`[sponsors]` 的 `enabled` 是否开启；dataDir 相对路径基于配置文件所在目录解析，确认目录存在且含合法 `*.toml`（解析失败条目会记录在服务日志中） |
+| 搜索页分页条数选择无效/分页显示错误 | 检查是否用 `v-model:page-size` 绑定并读取响应式 `pageSize`，且 `Pagination` 的 `change` 回调接收第二个参数 |
 
 ---
 
@@ -356,37 +373,46 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 3. **runtime**：`alpine`，仅二进制 + config.toml
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t EGithubAPI:local .
+# 本地多架构构建（不推送）
+docker buildx build --platform linux/amd64,linux/arm64 -t EGithubAPI:local --build-arg VERSION=1.0.0 .
+
+# 推送到 GHCR（需先 docker login ghcr.io）
+docker buildx build --platform linux/amd64,linux/arm64 \
+  -t ghcr.io/xgp2012/egithub-api:1.0.0 -t ghcr.io/xgp2012/egithub-api:latest \
+  --build-arg VERSION=1.0.0 --push .
 ```
 
-**Docker Compose 部署**：`docker-compose.yml` 挂载两项——`./config.toml:/app/config.toml:ro`（首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
+> `Dockerfile` 的 `ARG VERSION=dev` 用于注入 `main.Version`；镜像内二进制位于 `/app/EGithubAPI`，工作目录 `/app`。
+
+**Docker Compose 部署**：`docker-compose.yml` 使用 `ghcr.io/xgp2012/egithub-api:latest`，挂载两项——`./config.toml:/app/config.toml:ro`（首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
 
 ### 9.2 系统包（nfpm）
 
-`packaging/nfpm.{deb-rpm,apk}.yaml`，通过 `NFPM_ARCH` / `NFPM_VERSION` 注入：
+`packaging/nfpm.deb-rpm.yaml` / `packaging/nfpm.apk.yaml`，通过 `NFPM_ARCH` / `NFPM_VERSION` 注入；deb/rpm/apk 包名使用全小写技术标识 `egithubapi`（Debian 要求），可执行文件名为 `EGithubAPI`：
 
 - 二进制 → `/usr/bin/EGithubAPI`；配置 → `/etc/EGithubAPI/config.toml`（noreplace，升级不覆盖）
-- deb/rpm：systemd unit（`CONFIG_PATH=/etc/EGithubAPI/config.toml`，`Restart=always`）
-- apk：OpenRC + logrotate
+- deb/rpm：systemd unit `packaging/EGithubAPI.service`（`CONFIG_PATH=/etc/EGithubAPI/config.toml`，`Restart=always`）
+- apk：OpenRC `packaging/EGithubAPI.openrc` + logrotate `packaging/EGithubAPI.logrotate`
+- maintainer/vendor：`xgp2012`
 
 ### 9.3 CI/CD（.github/workflows）
 
-| Workflow | 触发 | 流程 |
-|---|---|---|
-| `release.yml` | 手动（输入版本） | 构建前端 → Go 交叉编译 amd64/arm64 → UPX → nfpm 打 6 个系统包 → tar.gz → 生成 changelog → GitHub Release |
-| `docker-ghcr.yml` | 手动（输入版本） | buildx 多架构推送 `ghcr.io/{repo}:{版本,latest}` |
-| `docs.yml` | push main（`docs/src/**` 变更）或手动 | Astro 构建 → GitHub Pages 部署 |
+| Workflow（显示名） | 文件 | 触发 | 流程 |
+|---|---|---|---|
+| 发布二进制文件 | `release.yml` | 手动（输入版本） | 构建前端 → Go 交叉编译 amd64/arm64 → UPX → nfpm 打 6 个系统包 → tar.gz → 生成 changelog → GitHub Release |
+| ghcr镜像构建 | `docker-ghcr.yml` | 手动（输入版本） | buildx 多架构推送 `ghcr.io/{repo 小写}:{版本,latest}` |
+| Docs 文档发布 | `docs.yml` | push main（`docs/src/**` 变更）或手动 | Astro 构建 → GitHub Pages 部署 |
 
 手动触发示例：
 
 ```bash
-gh workflow run "ghcr镜像构建" -f version=v1.2.6
-gh run watch --exit-status     # 跟踪进度
+gh workflow run "ghcr镜像构建" --repo xgp2012/egithub-api -f version=v1.0.0
+gh run watch --repo xgp2012/egithub-api --exit-status   # 跟踪进度
 ```
 
-> **版本号约定**：`docker-ghcr.yml` 会剥离输入版本的前导 `v`（`v1.3.0` → 镜像 tag `1.3.0`），同时推送 `{版本,latest}` 两个 tag；只推镜像，不创建 git tag / Release。
-
-> **注意**：本仓库基于上游 fork，当前托管于 `xgp2012/egithub-api`。仓库相关引用（`install.sh`、README、workflow 产物地址、nfpm 元数据）已统一指向本仓库；GHCR 镜像名使用小写 `ghcr.io/xgp2012/egithub-api`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明、上游 issue 链接保持原样。文档站域名 `docs.52013120.xyz` 仍为上游域名，如需自有域名需另行替换。
+> **版本号约定**：`docker-ghcr.yml` 会剥离输入版本的前导 `v`（`v1.0.0` → 镜像 tag `1.0.0`），同时推送 `{版本,latest}` 两个 tag；只推镜像，不创建 git tag / Release。`release.yml` 用输入版本作为 Release tag 与资产文件名，不自动创建 git tag。
+>
+> **仓库归属**：本仓库基于上游 fork，当前托管于 `xgp2012/egithub-api`；`install.sh`、README、nfpm homepage、`src/main.go` 启动文案、`web/app/components/AppShell.vue` 页脚等仓库地址均已指向该仓库，GHCR 镜像名使用小写 `ghcr.io/xgp2012/egithub-api`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明、上游 issue 链接保持原样；文档站 `site` 仍为上游域名 `docs.52013120.xyz`，如需自有域名需另行替换。
 
 ---
 
@@ -394,11 +420,12 @@ gh run watch --exit-status     # 跟踪进度
 
 1. **流式优先**：blob、GitHub 文件、镜像 tar 全部 `io.Copy` 直通不落盘；`WriteTimeout 30min` 与之配套；缓存命中的响应统一经 `WriteCachedResponse` / `WriteTokenResponse` 回放。
 2. **全局单例 + init 初始化**：`dockerProxy`、`globalImageStreamer`、`GlobalCache`、`GlobalAccessController`、`globalLimiter` 等，无生命周期管理（无优雅关闭）。
-3. **配置热读**：Handler 每请求调 `config.GetConfig()`，靠 5s TTL 副本缓存降低开销，切片深拷贝保证隔离。
+3. **配置快照**：`config.LoadConfig()` 仅在启动时加载一次，`GetConfig()` 返回不可变 `atomic.Pointer` 快照，无锁、无深拷贝、无 TTL；修改 `config.toml` 需重启生效。唯一运行期热读的是友链/赞助商目录（5s TTL）。
 4. **多层防护叠加**：IP 令牌桶（全局限流）→ 下载防抖（内容指纹 + 用户标识）→ 一次性令牌（防重放、IP/UA 绑定）。
 5. **错误处理**：以"日志 + 状态码"为主，无重试（搜索模块除外，3 次重试 + 退避）；tar 流开始输出后禁止再写响应体。
-6. **gitignore**：`src/dist/`、`web/.nuxt/`、`web/.output/` 不入库，仅构建时生成。
+6. **gitignore**：`src/dist/`、`web/.nuxt/`、`web/.output/`、`docs/node_modules/`、`docs/dist/`、`/data/`、`/src/data/` 不入库，仅构建/运行期生成。
 7. **lockfile 即契约**：Docker 与 CI 均用 `npm ci` 安装（严格校验 `package-lock.json`），升级依赖必须在本地完整跑通 `npm ci && npm run build` 后再提交锁文件。
 8. **前端产物契约**：`nuxt.config.ts` 中 `ssr: false`、`buildAssetsDir: 'assets/'`、`nitro.output.publicDir → ../src/dist` 三项与 Go embed 一一对应，改动任一项都会破坏单二进制交付。
 9. **静态资源加速**：gzip 预压缩在启动时完成（见 4.1）；`/assets/*` 文件名含内容 hash，可 `immutable` 长缓存，因此 `index.html` 必须保持 `no-cache`，否则发版后客户端会拿旧 hash 引用而 404。
 10. **本地内容不入仓库**：友链/赞助商数据（`[friends]`/`[sponsors]` 的 dataDir，默认 `data/friends`、`data/sponsors`）只存在于部署服务器本地，已在 gitignore 中排除 `/data/` 与 `/src/data/`；一条一个 TOML 文件，5s TTL 热加载（见 5.7）。
+11. **前端交互细节**：`Pagination` 默认 `showSizeChanger`，必须绑定 `v-model:page-size`；搜索/标签请求需用序号防竞态；`useNodes` 默认 origin 遵循 `window.location.origin`；`localStorage` 访问统一 try/catch 降级。
