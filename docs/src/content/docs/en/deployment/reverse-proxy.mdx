@@ -1,4 +1,4 @@
-﻿---
+---
 title: Reverse Proxy
 description: Configure Caddy and Nginx to pass the real client IP correctly.
 ---
@@ -46,8 +46,21 @@ location / {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
 }
 ```
+
+### Admin panel says "cross-site request rejected"
+
+Admin write requests verify that the request is same-origin as a CSRF defence. Behind a reverse proxy the `Host` header and the browser `Origin` can disagree, so make sure:
+
+1. Set `proxy_set_header X-Forwarded-Host $host;` (recommended — the server uses it to determine the site host)
+2. Or at least set `proxy_set_header Host $host;` so the internal `127.0.0.1:5000` address is not passed upstream
+3. The proxy must come from a private/loopback address (the server only trusts `X-Forwarded-Host` in that case, to prevent spoofing)
+
+:::note
+Port differences are ignored when comparing (`example.com` and `example.com:443` count as the same origin), so default ports need no extra handling.
+:::
 
 ### GitHub acceleration shows "invalid input"
 

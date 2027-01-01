@@ -1,4 +1,4 @@
-﻿---
+---
 title: 反向代理
 description: 配置 Caddy 与 Nginx 反向代理，正确传递客户端真实 IP。
 ---
@@ -46,8 +46,21 @@ location / {
     proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Host $host;
 }
 ```
+
+### 管理后台提示「跨站请求被拒绝」
+
+管理后台的写操作会做 CSRF 同源校验。反代场景下 `Host` 与浏览器 `Origin` 可能不一致，请确保：
+
+1. 设置 `proxy_set_header X-Forwarded-Host $host;`（推荐，服务端会据此判定站点域名）
+2. 或至少设置 `proxy_set_header Host $host;`，避免把 `127.0.0.1:5000` 这类内网地址传给后端
+3. 反代来源必须是私网/本机地址（服务端仅在这种情况才采信 `X-Forwarded-Host`，防止伪造）
+
+:::note
+校验时已忽略端口差异（`example.com` 与 `example.com:443` 视为同源），因此无需特殊处理默认端口。
+:::
 
 ### GitHub 加速提示「无效输入」
 

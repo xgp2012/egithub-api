@@ -31,6 +31,25 @@ func ConfigureTrustedProxies(router *gin.Engine) {
 	_ = router.SetTrustedProxies(trustedProxyCIDRs)
 }
 
+// IsTrustedProxySource 判断请求来源是否为可信私网/本机地址。
+// 供需要判断「是否可信任转发头」的调用方复用（如管理后台的同源校验）。
+func IsTrustedProxySource(ipStr string) bool {
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return false
+	}
+	for _, cidr := range trustedProxyCIDRs {
+		_, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			continue
+		}
+		if network.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
 // IPRateLimiter IP限流器结构体
 type IPRateLimiter struct {
 	ips              map[string]*rateLimiterEntry

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"crypto/subtle"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"egithubapi/config"
+	"egithubapi/utils"
 )
 
 const (
@@ -117,7 +119,46 @@ func clearAdminCookies(c *gin.Context) {
 	setAdminCookies(c, "", "", -1)
 }
 
-// sameOrigin 校验 Origin/Referer（若存在）与当前 Host 一致，防止跨站请求伪造。
+// hostWithoutPort 去掉 host 的端口，仅保留主机名（小写）。
+// 反代场景下 Origin 常带默认端口（:443/:80）或省略，而 Request.Host 可能是内网地址。
+func hostWithoutPort(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.ToLower(h)
+	}
+	// 无端口的 IPv6 字面量形如 [::1]，统一去掉方括号
+	return strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+}
+
+// requestHostCandidates 返回判定「同源」时可接受的 host 列表。
+//
+// 反向代理（Nginx/Caddy/CDN）下 c.Request.Host 可能是内网地址或容器名，
+// 而浏览器上报的 Origin 是站点域名。优先采信反代写入的
+// X-Forwarded-Host；仅当直连来源属于可信私网段时才信任该头，
+// 避免攻击者伪造。
+func requestHostCandidates(c *gin.Context) []string {
+	candidates := []string{c.Request.Host}
+
+	if utils.IsTrustedProxySource(c.ClientIP()) {
+		if xfh := c.GetHeader("X-Forwarded-Host"); xfh != "" {
+			// 多级反代时可能是逗号分隔列表，取第一个（最外层）
+			if idx := strings.Index(xfh, ","); idx != -1 {
+				xfh = xfh[:idx]
+			}
+			candidates = append(candidates, strings.TrimSpace(xfh))
+		}
+	}
+
+	return candidates
+}
+
+// sameOrigin 校验 Origin/Referer（若存在）与站点 host 一致，防止跨站请求伪造。
+//
+// 兼容反向代理：比较时忽略端口差异，并可接受 X-Forwarded-Host 声明的域名。
+// CSRF Token 校验仍是主要防线，此处只做纵深防御。
 func sameOrigin(c *gin.Context) bool {
 	origin := c.GetHeader("Origin")
 	if origin == "" {
@@ -127,11 +168,23 @@ func sameOrigin(c *gin.Context) bool {
 		// 非浏览器客户端（curl 等）不携带 Origin，交由 CSRF Token 校验
 		return true
 	}
+
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, c.Request.Host)
+
+	originHost := hostWithoutPort(u.Host)
+	if originHost == "" {
+		return false
+	}
+
+	for _, candidate := range requestHostCandidates(c) {
+		if hostWithoutPort(candidate) == originHost {
+			return true
+		}
+	}
+	return false
 }
 
 // adminAuthRequired 管理 API 认证中间件：
