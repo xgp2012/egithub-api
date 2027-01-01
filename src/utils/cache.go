@@ -27,6 +27,41 @@ type UniversalCache struct {
 
 var GlobalCache = &UniversalCache{}
 
+// CacheStats 缓存统计信息
+type CacheStats struct {
+	Total   int `json:"total"`
+	Live    int `json:"live"`
+	Expired int `json:"expired"`
+}
+
+// Stats 统计缓存条目总数、有效条目与已过期但尚未清理的条目
+func (c *UniversalCache) Stats() CacheStats {
+	now := time.Now()
+	var stats CacheStats
+	c.cache.Range(func(key, value interface{}) bool {
+		stats.Total++
+		if item, ok := value.(*CachedItem); ok && now.Before(item.ExpiresAt) {
+			stats.Live++
+		} else {
+			stats.Expired++
+		}
+		return true
+	})
+	return stats
+}
+
+// Clear 清空全部缓存条目，返回被清除的数量
+func (c *UniversalCache) Clear() int {
+	count := 0
+	c.cache.Range(func(key, _ interface{}) bool {
+		if _, loaded := c.cache.LoadAndDelete(key); loaded {
+			count++
+		}
+		return true
+	})
+	return count
+}
+
 // Get 获取缓存项
 func (c *UniversalCache) Get(key string) *CachedItem {
 	if v, ok := c.cache.Load(key); ok {

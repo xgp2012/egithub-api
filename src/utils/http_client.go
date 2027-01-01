@@ -4,14 +4,15 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"egithubapi/config"
 )
 
 var (
-	globalHTTPClient *http.Client
-	searchHTTPClient *http.Client
+	globalHTTPClient atomic.Pointer[http.Client]
+	searchHTTPClient atomic.Pointer[http.Client]
 )
 
 // InitHTTPClients 初始化HTTP客户端
@@ -21,9 +22,13 @@ func InitHTTPClients() {
 	if p := cfg.Access.Proxy; p != "" {
 		os.Setenv("HTTP_PROXY", p)
 		os.Setenv("HTTPS_PROXY", p)
+	} else {
+		// 配置清空代理时同步清除进程环境，避免旧代理继续生效
+		os.Unsetenv("HTTP_PROXY")
+		os.Unsetenv("HTTPS_PROXY")
 	}
 
-	globalHTTPClient = &http.Client{
+	globalHTTPClient.Store(&http.Client{
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
@@ -37,9 +42,9 @@ func InitHTTPClients() {
 			ExpectContinueTimeout: 1 * time.Second,
 			ResponseHeaderTimeout: 300 * time.Second,
 		},
-	}
+	})
 
-	searchHTTPClient = &http.Client{
+	searchHTTPClient.Store(&http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
 			Proxy: http.ProxyFromEnvironment,
@@ -53,15 +58,15 @@ func InitHTTPClients() {
 			TLSHandshakeTimeout: 5 * time.Second,
 			DisableCompression:  false,
 		},
-	}
+	})
 }
 
 // GetGlobalHTTPClient 获取全局HTTP客户端
 func GetGlobalHTTPClient() *http.Client {
-	return globalHTTPClient
+	return globalHTTPClient.Load()
 }
 
 // GetSearchHTTPClient 获取搜索HTTP客户端
 func GetSearchHTTPClient() *http.Client {
-	return searchHTTPClient
+	return searchHTTPClient.Load()
 }

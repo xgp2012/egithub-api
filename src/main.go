@@ -154,6 +154,8 @@ func registerFrontendRoutes(router *gin.Engine, enabled bool) {
 		router.GET("/images", notFound)
 		router.GET("/search", notFound)
 		router.GET("/links", notFound)
+		router.GET("/admin", notFound)
+		router.GET("/admin/*path", notFound)
 		router.GET("/assets/*filepath", notFound)
 		router.GET("/favicon.ico", notFound)
 		return
@@ -163,6 +165,9 @@ func registerFrontendRoutes(router *gin.Engine, enabled bool) {
 	router.GET("/images", serveSPA)
 	router.GET("/search", serveSPA)
 	router.GET("/links", serveSPA)
+	// 管理后台为同一 SPA 内的客户端路由；是否可用由 /api/admin/session 决定
+	router.GET("/admin", serveSPA)
+	router.GET("/admin/*path", serveSPA)
 	router.GET("/favicon.ico", func(c *gin.Context) {
 		c.Header("Cache-Control", "public, max-age=604800")
 		serveEmbedFile(c, "dist/favicon.ico")
@@ -193,6 +198,7 @@ func buildRouter(cfg *config.AppConfig) *gin.Engine {
 	}))
 
 	router.Use(utils.RateLimitMiddleware(globalLimiter))
+	router.Use(utils.RequestStatsMiddleware())
 
 	initHealthRoutes(router)
 	handlers.InitImageTarRoutes(router)
@@ -200,6 +206,7 @@ func buildRouter(cfg *config.AppConfig) *gin.Engine {
 	handlers.RegisterSearchRoute(router)
 	handlers.RegisterNodesRoute(router)
 	handlers.RegisterContentRoutes(router)
+	handlers.RegisterAdminRoutes(router)
 
 	router.Any("/token", handlers.ProxyDockerAuthGin)
 	router.Any("/token/*path", handlers.ProxyDockerAuthGin)
@@ -217,9 +224,20 @@ func main() {
 
 	utils.InitHTTPClients()
 	globalLimiter = utils.InitGlobalLimiter()
+	utils.SetGlobalLimiter(globalLimiter)
 	handlers.InitDockerProxy()
 	handlers.InitImageStreamer()
 	handlers.InitDebouncer()
+	handlers.SetAdminVersion(Version)
+	handlers.SetAdminServerStart(serviceStartTime)
+
+	// 管理后台保存/重载配置后，重建依赖启动期配置的运行期组件
+	config.OnConfigApplied(func(*config.AppConfig) {
+		utils.InitHTTPClients()
+		utils.SetGlobalLimiter(utils.InitGlobalLimiter())
+		handlers.InitDockerProxy()
+		handlers.InitImageStreamer()
+	})
 
 	cfg := config.GetConfig()
 	router := buildRouter(cfg)

@@ -1,4 +1,4 @@
-﻿---
+---
 title: config.toml 参考
 description: EGithubAPI 配置文件完整参考。
 ---
@@ -114,6 +114,53 @@ url = "https://b.example.com"
 列表为空（默认）时前端不显示节点切换器，所有链接使用当前站点域名。节点列表通过 `GET /api/nodes` 提供。
 :::
 
+## [admin]
+
+管理后台（`/admin` 与 `/api/admin/*`）配置。**默认启用**，默认账号 `admin` / `admin`，首次登录后必须修改密码。
+
+| 键 | 类型 | 默认值 | 说明 |
+|----|------|--------|------|
+| `enabled` | bool | `true` | 是否启用管理后台；关闭后 `/api/admin/*` 全部返回 404 |
+| `username` | string | `"admin"` | 管理员用户名 |
+| `password` | string | — | 明文密码（可选）；后台保存时自动转为 bcrypt 哈希，不会写入明文 |
+| `passwordHash` | string | 默认密码的 bcrypt 哈希 | 密码哈希，优先于 `password`；也可直接填写 `htpasswd -bnBC 10 "" 你的密码` 生成的哈希 |
+| `sessionHours` | int | `24` | 普通登录会话有效期（小时，1-720） |
+| `rememberDays` | int | `7` | 勾选「记住我」后的会话有效期（天，1-365） |
+
+```toml
+[admin]
+enabled = true
+username = "admin"
+passwordHash = "$2a$10$..."   # 首次登录后在后台「核心配置 → 修改管理员密码」生成
+sessionHours = 24
+rememberDays = 7
+```
+
+:::note
+管理后台会将会话保存在内存中，服务重启后需要重新登录。修改管理员密码或用户名后，旧会话立即失效。
+:::
+
+## 管理后台
+
+访问 `https://你的域名/admin` 登录管理后台，包含以下页面：
+
+| 页面 | 路径 | 功能 |
+|------|------|------|
+| 仪表盘 | `/admin` | 版本、运行时长、请求统计（总数/成功/4xx/5xx/类别分布/平均耗时/Top 路径）、缓存概览、限流与 Registry 概览 |
+| 核心配置 | `/admin/config` | 在线编辑限流、IP 黑白名单、仓库访问控制与上游代理、下载限制、缓存开关与 TTL、加速节点、友链/赞助商开关、管理员用户名与会话时长；修改管理员密码；从磁盘重载；导出脱敏配置 |
+| Registry 映射 | `/admin/registries` | 增删改 `[registries.*]` 上游映射 |
+| 友情链接 | `/admin/friends` | 以表单方式维护 `data/friends/*.toml`（新增/编辑/删除，立即生效） |
+| 赞助商 | `/admin/sponsors` | 维护 `data/sponsors/*.toml`（含 tier 排序权重） |
+| 缓存管理 | `/admin/cache` | 查看缓存条目统计，一键清空 manifest/token 缓存 |
+
+**保存与生效**：
+
+- 保存配置会先校验，再**备份旧文件为 `config.toml.bak`** 并整体重写 `config.toml`（原文件注释会丢失），随后立即发布新配置快照，无需重启。
+- 立即生效的项：限流参数、IP 黑白名单、仓库黑白名单、上游代理、下载上限、缓存开关/TTL、Registry 映射、加速节点、友链/赞助商开关与内容。
+- 需重启进程的项：`server.host`、`server.port`、`server.enableH2C`（监听参数）。
+- Docker 部署时若将 `config.toml` 以只读方式挂载（`:ro`），后台保存会失败；如需在线保存请改为可写挂载（宿主机文件与容器内路径保持一致，例如 `./config.toml:/app/config.toml`），并确保容器内 `/app` 可写。
+- 安全模型：登录使用 `HttpOnly` + `SameSite=Lax` 会话 Cookie（HTTPS 下自动加 `Secure`），写请求校验 CSRF Token 与同源；同一 IP 5 分钟内登录失败 10 次将暂时锁定。管理后台**没有**内置多用户/角色权限，仅单个管理员账号。
+
 ## HTTP 端点
 
 | 路径 | 说明 |
@@ -129,4 +176,7 @@ url = "https://b.example.com"
 | `GET /api/image/batch?token=...` | 下载批量 tar |
 | `ANY /v2/*` | Docker Registry API v2 代理 |
 | `ANY /token*` | Docker 认证代理 |
+| `GET /api/admin/session`、`POST /api/admin/login`、`POST /api/admin/logout` | 管理后台公开端点（登录态探测/登录/登出） |
+| `/api/admin/*`（需登录） | 管理后台 API：仪表盘、配置、Registry、内容、缓存、重载、导出 |
+| `GET /admin`、`/admin/*` | 管理后台 SPA 页面（`server.enableFrontend=true` 时可用） |
 | 其他路径 | GitHub / Hugging Face 等 URL 代理 |

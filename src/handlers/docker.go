@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -22,7 +23,12 @@ type DockerProxy struct {
 	options  []remote.Option
 }
 
-var dockerProxy *DockerProxy
+var dockerProxy atomic.Pointer[DockerProxy]
+
+// currentDockerProxy 返回当前生效的 Docker 代理（配置热更新后会被原子替换）。
+func currentDockerProxy() *DockerProxy {
+	return dockerProxy.Load()
+}
 
 // RegistryDetector Registry检测器
 type RegistryDetector struct{}
@@ -80,10 +86,10 @@ func InitDockerProxy() {
 		remote.WithTransport(utils.GetGlobalHTTPClient().Transport),
 	}
 
-	dockerProxy = &DockerProxy{
+	dockerProxy.Store(&DockerProxy{
 		registry: registry,
 		options:  options,
-	}
+	})
 }
 
 // ProxyDockerRegistryGin 标准Docker Registry API v2代理
@@ -129,7 +135,12 @@ func handleRegistryRequest(c *gin.Context, path string) {
 		return
 	}
 
-	imageRef := fmt.Sprintf("%s/%s", dockerProxy.registry.Name(), imageName)
+	proxy := currentDockerProxy()
+	if proxy == nil {
+		c.String(http.StatusServiceUnavailable, "Docker proxy not initialized")
+		return
+	}
+	imageRef := fmt.Sprintf("%s/%s", proxy.registry.Name(), imageName)
 
 	switch apiType {
 	case "manifests":
@@ -195,8 +206,14 @@ func handleManifestRequest(c *gin.Context, imageRef, reference string) {
 		return
 	}
 
+	proxy := currentDockerProxy()
+	if proxy == nil {
+		c.String(http.StatusServiceUnavailable, "Docker proxy not initialized")
+		return
+	}
+
 	if c.Request.Method == http.MethodHead {
-		desc, err := remote.Head(ref, dockerProxy.options...)
+		desc, err := remote.Head(ref, proxy.options...)
 		if err != nil {
 			fmt.Printf("HEAD请求失败: %v\n", err)
 			c.String(http.StatusNotFound, "Manifest not found")
@@ -208,7 +225,7 @@ func handleManifestRequest(c *gin.Context, imageRef, reference string) {
 		c.Header("Content-Length", fmt.Sprintf("%d", desc.Size))
 		c.Status(http.StatusOK)
 	} else {
-		desc, err := remote.Get(ref, dockerProxy.options...)
+		desc, err := remote.Get(ref, proxy.options...)
 		if err != nil {
 			fmt.Printf("GET请求失败: %v\n", err)
 			c.String(http.StatusNotFound, "Manifest not found")
@@ -244,7 +261,12 @@ func handleBlobRequest(c *gin.Context, imageRef, digest string) {
 		return
 	}
 
-	layer, err := remote.Layer(digestRef, dockerProxy.options...)
+	proxy := currentDockerProxy()
+	if proxy == nil {
+		c.String(http.StatusServiceUnavailable, "Docker proxy not initialized")
+		return
+	}
+	layer, err := remote.Layer(digestRef, proxy.options...)
 	if err != nil {
 		fmt.Printf("获取layer失败: %v\n", err)
 		c.String(http.StatusNotFound, "Layer not found")
@@ -285,7 +307,12 @@ func handleTagsRequest(c *gin.Context, imageRef string) {
 		return
 	}
 
-	tags, err := remote.List(repo, dockerProxy.options...)
+	proxy := currentDockerProxy()
+	if proxy == nil {
+		c.String(http.StatusServiceUnavailable, "Docker proxy not initialized")
+		return
+	}
+	tags, err := remote.List(repo, proxy.options...)
 	if err != nil {
 		fmt.Printf("获取tags失败: %v\n", err)
 		c.String(http.StatusNotFound, "Tags not found")
@@ -293,7 +320,7 @@ func handleTagsRequest(c *gin.Context, imageRef string) {
 	}
 
 	response := map[string]interface{}{
-		"name": strings.TrimPrefix(imageRef, dockerProxy.registry.Name()+"/"),
+		"name": strings.TrimPrefix(imageRef, proxy.registry.Name()+"/"),
 		"tags": tags,
 	}
 

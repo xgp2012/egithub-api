@@ -22,6 +22,11 @@ description: EGithubAPI 支持的环境变量说明。
 | `ACCESS_PROXY` | `[access].proxy` | 上游 SOCKS5 代理地址；设为空串表示清除 |
 | `MAX_IMAGES` | `[download].maxImages` | 批量离线镜像数量上限 |
 | `NODES` | `[[nodes]]` | 加速节点 URL，逗号分隔（name 自动取域名）；设置即**整体替换**文件节点列表，设为空串表示清空 |
+| `ADMIN_ENABLED` | `[admin].enabled` | 是否启用管理后台（`true`/`false`） |
+| `ADMIN_USERNAME` | `[admin].username` | 管理员用户名 |
+| `ADMIN_PASSWORD` | `[admin].password` | 管理员明文密码；设置后优先于文件中的 `passwordHash`（注意：会覆盖后台修改的密码） |
+| `ADMIN_SESSION_HOURS` | `[admin].sessionHours` | 普通登录会话有效期（小时） |
+| `ADMIN_REMEMBER_DAYS` | `[admin].rememberDays` | 「记住我」会话有效期（天） |
 
 > **行为变更提示**：`IP_WHITELIST` / `IP_BLACKLIST` 历史版本为「追加到配置文件名单」，现统一为「设置即替换」。如需保留文件名单，请在环境变量中一并写全。
 

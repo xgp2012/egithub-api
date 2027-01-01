@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -690,11 +691,16 @@ func (is *ImageStreamer) selectPlatformImage(desc *remote.Descriptor, options *S
 	return img, nil
 }
 
-var globalImageStreamer *ImageStreamer
+var globalImageStreamer atomic.Pointer[ImageStreamer]
+
+// currentImageStreamer 返回当前生效的镜像下载器（配置热更新后会被原子替换）。
+func currentImageStreamer() *ImageStreamer {
+	return globalImageStreamer.Load()
+}
 
 // InitImageStreamer 初始化镜像下载器
 func InitImageStreamer() {
-	globalImageStreamer = NewImageStreamer(nil)
+	globalImageStreamer.Store(NewImageStreamer(nil))
 }
 
 // formatPlatformText 格式化平台文本
@@ -808,7 +814,7 @@ func handleDirectImageDownload(c *gin.Context) {
 	ctx := c.Request.Context()
 	log.Printf("下载镜像: %s (平台: %s)", req.Image, formatPlatformText(req.Platform))
 
-	if err := globalImageStreamer.StreamImageToGin(ctx, req.Image, c, options); err != nil {
+	if err := currentImageStreamer().StreamImageToGin(ctx, req.Image, c, options); err != nil {
 		writeDownloadError(c, err, "镜像下载失败")
 		return
 	}
@@ -847,7 +853,7 @@ func handleSimpleBatchDownload(c *gin.Context) {
 		filename := fmt.Sprintf("batch_%d_images.tar", len(req.Images))
 		setDownloadHeaders(c, filename, options.Compression)
 
-		if err := globalImageStreamer.StreamMultipleImages(ctx, req.Images, c.Writer, options); err != nil {
+		if err := currentImageStreamer().StreamMultipleImages(ctx, req.Images, c.Writer, options); err != nil {
 			writeDownloadError(c, err, "批量镜像下载失败")
 			return
 		}
@@ -957,9 +963,10 @@ func handleImageInfo(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	contextOptions := append(globalImageStreamer.remoteOptions, remote.WithContext(ctx))
+	streamer := currentImageStreamer()
+	contextOptions := append(streamer.remoteOptions, remote.WithContext(ctx))
 
-	desc, err := globalImageStreamer.getImageDescriptor(ref, contextOptions)
+	desc, err := streamer.getImageDescriptor(ref, contextOptions)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "获取镜像信息失败: " + err.Error()})
 		return

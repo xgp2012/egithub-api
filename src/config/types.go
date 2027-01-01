@@ -53,6 +53,12 @@ func (b ByteSize) String() string {
 	return fmt.Sprintf("%.2f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
+// MarshalText 实现 encoding.TextMarshaler：写回 TOML 时输出裸字节数，
+// 保证与 UnmarshalText 的解析格式对称。
+func (b ByteSize) MarshalText() ([]byte, error) {
+	return []byte(strconv.FormatInt(int64(b), 10)), nil
+}
+
 func parseByteSize(s string) (int64, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
@@ -97,4 +103,9 @@ func (d *Duration) UnmarshalText(text []byte) error {
 	}
 	*d = Duration(v)
 	return nil
+}
+
+// MarshalText 实现 encoding.TextMarshaler：写回 TOML 时输出 "20m0s" 形式的时长字符串。
+func (d Duration) MarshalText() ([]byte, error) {
+	return []byte(time.Duration(d).String()), nil
 }

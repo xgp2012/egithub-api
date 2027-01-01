@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 // validate 启动期校验，致命问题聚合为单个 error（调用方终止启动），
@@ -90,6 +92,28 @@ func validate(cfg *AppConfig) ([]string, error) {
 	}
 	if cfg.Sponsors.Enabled && cfg.Sponsors.DataDir == "" {
 		warns = append(warns, "sponsors.enabled=true 但 sponsors.dataDir 为空，/api/sponsors 将始终返回空列表")
+	}
+
+	// 管理后台
+	cfg.Admin.Username = strings.TrimSpace(cfg.Admin.Username)
+	if cfg.Admin.Enabled {
+		if cfg.Admin.Username == "" {
+			errs = append(errs, "admin.username 不能为空")
+		}
+		if cfg.Admin.Password == "" && cfg.Admin.PasswordHash == "" {
+			errs = append(errs, "admin.password 与 admin.passwordHash 不能同时为空")
+		}
+		if cfg.Admin.PasswordHash != "" {
+			if _, err := bcrypt.Cost([]byte(cfg.Admin.PasswordHash)); err != nil {
+				errs = append(errs, "admin.passwordHash 不是合法的 bcrypt 哈希")
+			}
+		}
+		if cfg.Admin.SessionHours <= 0 || cfg.Admin.SessionHours > 24*30 {
+			errs = append(errs, fmt.Sprintf("admin.sessionHours=%d 超出范围（1-720）", cfg.Admin.SessionHours))
+		}
+		if cfg.Admin.RememberDays <= 0 || cfg.Admin.RememberDays > 365 {
+			errs = append(errs, fmt.Sprintf("admin.rememberDays=%d 超出范围（1-365）", cfg.Admin.RememberDays))
+		}
 	}
 
 	if len(errs) > 0 {

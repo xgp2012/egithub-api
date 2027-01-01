@@ -1,4 +1,4 @@
-﻿---
+---
 title: config.toml Reference
 description: Complete reference for the EGithubAPI configuration file.
 ---
@@ -114,6 +114,53 @@ url = "https://b.example.com"
 When the list is empty (the default), the node switcher is not rendered and all links use the current site's domain. The node list is served via `GET /api/nodes`.
 :::
 
+## [admin]
+
+Admin panel (`/admin` and `/api/admin/*`) settings. **Enabled by default** with default credentials `admin` / `admin`; you must change the password on first login.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `enabled` | bool | `true` | Enable the admin panel; when off, all `/api/admin/*` return 404 |
+| `username` | string | `"admin"` | Admin username |
+| `password` | string | — | Plaintext password (optional); converted to a bcrypt hash on save, never stored in plaintext |
+| `passwordHash` | string | bcrypt hash of the default password | Password hash, takes precedence over `password` |
+| `sessionHours` | int | `24` | Regular login session lifetime (hours, 1-720) |
+| `rememberDays` | int | `7` | "Remember me" session lifetime (days, 1-365) |
+
+```toml
+[admin]
+enabled = true
+username = "admin"
+passwordHash = "$2a$10$..."   # generated via the panel (Core Config → Change password)
+sessionHours = 24
+rememberDays = 7
+```
+
+:::note
+Admin sessions are kept in memory; a restart requires logging in again. Changing the password or username invalidates existing sessions immediately.
+:::
+
+## Admin Panel
+
+Open `https://your-domain/admin` to sign in. Pages:
+
+| Page | Path | Purpose |
+|------|------|---------|
+| Dashboard | `/admin` | Version, uptime, request stats (total / success / 4xx / 5xx / category breakdown / avg latency / top paths), cache and rate-limit overview |
+| Core Config | `/admin/config` | Edit rate limit, IP lists, repository access control and upstream proxy, download limit, cache switch and TTL, acceleration nodes, content feature switches, admin username/session lifetimes; change admin password; reload from disk; export redacted config |
+| Registry Mappings | `/admin/registries` | Add/edit/remove `[registries.*]` upstream mappings |
+| Friends | `/admin/friends` | Manage `data/friends/*.toml` entries via forms (create/update/delete, effective immediately) |
+| Sponsors | `/admin/sponsors` | Manage `data/sponsors/*.toml` entries (including `tier` ordering) |
+| Cache | `/admin/cache` | View cache entry stats and clear the manifest/token cache |
+
+**Saving and applying**:
+
+- Saving validates first, then **backs up the old file to `config.toml.bak`** and rewrites `config.toml` as a whole (comments in the original file are lost), then publishes the new snapshot immediately — no restart needed.
+- Applied immediately: rate limit, IP lists, repository lists, upstream proxy, download limit, cache switch/TTL, registry mappings, acceleration nodes, friends/sponsors switches and content.
+- Requires a process restart: `server.host`, `server.port`, `server.enableH2C`.
+- If `config.toml` is mounted read-only (`:ro`) in Docker, saving from the panel fails; mount it writable (e.g. `./config.toml:/app/config.toml`) and make sure `/app` is writable inside the container.
+- Security model: `HttpOnly` + `SameSite=Lax` session cookie (automatically `Secure` over HTTPS), CSRF token and same-origin checks on writes; 10 failed logins from one IP within 5 minutes trigger a temporary lockout. There is **no** multi-user or role support — a single admin account only.
+
 ## HTTP Endpoints
 
 | Path | Description |
@@ -129,4 +176,7 @@ When the list is empty (the default), the node switcher is not rendered and all 
 | `GET /api/image/batch?token=...` | Download batch tar |
 | `ANY /v2/*` | Docker Registry API v2 proxy |
 | `ANY /token*` | Docker auth proxy |
+| `GET /api/admin/session`, `POST /api/admin/login`, `POST /api/admin/logout` | Public admin endpoints (session probe / login / logout) |
+| `/api/admin/*` (auth required) | Admin API: dashboard, config, registries, content, cache, reload, export |
+| `GET /admin`, `/admin/*` | Admin panel SPA routes (available when `server.enableFrontend=true`) |
 | Other paths | GitHub / Hugging Face URL proxy |

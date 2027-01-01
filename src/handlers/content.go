@@ -106,6 +106,103 @@ func (l *contentLoader[T]) load() []T {
 	return out
 }
 
+// invalidate 使缓存立即失效，供管理后台写入/删除条目后即时刷新。
+func (l *contentLoader[T]) invalidate() {
+	l.mu.Lock()
+	l.items = nil
+	l.dir = ""
+	l.expireAt = time.Time{}
+	l.mu.Unlock()
+}
+
+// contentDir 返回指定功能当前生效的数据目录（绝对路径）；未启用或未配置时返回空串。
+func contentDir(kind string) (string, bool) {
+	cfg := config.GetConfig()
+	feed := cfg.Friends
+	if kind == "sponsors" {
+		feed = cfg.Sponsors
+	}
+	dir := strings.TrimSpace(feed.DataDir)
+	if !feed.Enabled || dir == "" {
+		return "", false
+	}
+	return dir, true
+}
+
+// validateContentSlug 校验 slug 只允许小写字母、数字、短横线与下划线，防止路径穿越。
+func validateContentSlug(slug string) error {
+	if slug == "" {
+		return fmt.Errorf("slug 不能为空")
+	}
+	if len(slug) > 64 {
+		return fmt.Errorf("slug 长度不能超过 64")
+	}
+	for _, r := range slug {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
+		if !ok {
+			return fmt.Errorf("slug 只能包含小写字母、数字、短横线和下划线")
+		}
+	}
+	return nil
+}
+
+// contentFileExists 判断某条目文件是否已存在（用于创建时的冲突检测）。
+func contentFileExists(dir, slug string) bool {
+	_, err := os.Stat(filepath.Join(dir, slug+".toml"))
+	return err == nil
+}
+
+// writeContentFile 将内容条目原子写入 dir/<slug>.toml 并立即失效对应缓存。
+func writeContentFile(dir, slug string, data []byte, invalidate func()) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("创建数据目录失败: %w", err)
+	}
+	path := filepath.Join(dir, slug+".toml")
+	tmp, err := os.CreateTemp(dir, ".content-*.tmp")
+	if err != nil {
+		return fmt.Errorf("创建临时文件失败: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("写入条目失败: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("关闭临时文件失败: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("保存条目文件失败: %w", err)
+	}
+	if invalidate != nil {
+		invalidate()
+	}
+	return nil
+}
+
+// deleteContentFile 删除条目文件并立即失效缓存；文件不存在返回 os.ErrNotExist 包装错误。
+func deleteContentFile(dir, slug string, invalidate func()) error {
+	path := filepath.Join(dir, slug+".toml")
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if invalidate != nil {
+		invalidate()
+	}
+	return nil
+}
+
+// contentFileModTime 返回条目文件最后修改时间，用于后台展示。
+func contentFileModTime(dir, slug string) time.Time {
+	info, err := os.Stat(filepath.Join(dir, slug+".toml"))
+	if err != nil {
+		return time.Time{}
+	}
+	return info.ModTime()
+}
+
 // readContentDir 扫描 dir 下的顶层 *.toml 文件并逐条解析；
 // 单个文件失败仅告警跳过。目录不存在返回空切片。
 func readContentDir[T any](dir string, parse func([]byte, string) (T, error)) []T {

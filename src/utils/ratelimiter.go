@@ -5,6 +5,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -221,13 +222,33 @@ func (i *IPRateLimiter) GetLimiter(ip string) (*rate.Limiter, bool) {
 	return entry.limiter, true
 }
 
-// RateLimitMiddleware 速率限制中间件
-func RateLimitMiddleware(limiter *IPRateLimiter) gin.HandlerFunc {
+// limiterHolder 保存当前生效的限流器，支持配置热更新后原子替换。
+type limiterHolder struct {
+	current atomic.Pointer[IPRateLimiter]
+}
+
+var globalLimiterHolder = &limiterHolder{}
+
+// SetGlobalLimiter 原子替换全局限流器（配置热更新时调用）。
+func SetGlobalLimiter(l *IPRateLimiter) {
+	globalLimiterHolder.current.Store(l)
+}
+
+// RateLimitMiddleware 速率限制中间件。
+// 每次请求读取当前限流器实例，因此替换后立即对新请求生效。
+func RateLimitMiddleware(_ *IPRateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
 		if path == "/" || path == "/images" || path == "/search" || path == "/links" ||
 			path == "/favicon.ico" ||
+			path == "/admin" || strings.HasPrefix(path, "/admin/") ||
 			strings.HasPrefix(path, "/assets/") {
+			c.Next()
+			return
+		}
+
+		limiter := globalLimiterHolder.current.Load()
+		if limiter == nil {
 			c.Next()
 			return
 		}

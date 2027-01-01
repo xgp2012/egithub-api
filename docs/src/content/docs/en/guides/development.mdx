@@ -39,7 +39,7 @@ Access control: `src/utils/access_control.go` → `CheckGitHubAccess`.
 
 ## Add a Docker Registry
 
-`config.toml` → `[registries."<domain>"]` (`upstream`, `authHost`, `authType`, `enabled`). Auth hook: `createUpstreamOptions()` in `src/handlers/docker.go`; all registries currently pull anonymously. Config is loaded once at startup — restart after editing.
+`config.toml` → `[registries."<domain>"]` (`upstream`, `authHost`, `authType`, `enabled`), or edit it in the admin panel (`/admin/registries`). Auth hook: `createUpstreamOptions()` in `src/handlers/docker.go`; all registries currently pull anonymously. Changes saved from the admin panel apply immediately; hand edits to `config.toml` require a restart or "Reload from disk" in the panel.
 
 ## Add HTTP routes
 
@@ -53,6 +53,16 @@ Register in `buildRouter()` in `src/main.go`.
 4. Add integration tests in `src/main_test.go` for the 404-when-disabled and SPA-when-enabled cases
 
 > SPA routes are explicitly enumerated on the Go side; unregistered paths fall through to the GitHub proxy NoRoute and return 403.
+
+## Admin panel
+
+The admin panel lives in `web/app/pages/admin/` (parent `admin.vue` layout plus `login`, `force-password`, `index` dashboard, `config`, `registries`, `friends`, `sponsors`, `cache`). Its API lives in `src/handlers/admin.go`, `admin_auth.go`, `admin_session.go`; request stats in `src/utils/stats.go`.
+
+- Enabled by default with `admin` / `admin`; first login forces a password change. Config section: `[admin]` (see [config.toml Reference](/en/configuration/reference/#admin)).
+- Auth: in-memory sessions + `HttpOnly` cookie; write requests require a matching `X-CSRF-Token` header and same-origin; failed logins are throttled per IP.
+- Saving config: `config.Save()` validates → backs up to `.bak` → atomically rewrites `config.toml` → publishes the new snapshot and fires `config.OnConfigApplied` hooks to rebuild HTTP clients, the rate limiter, the Docker proxy and the image streamer.
+- Adding an admin API: register it in the `api` route group of `RegisterAdminRoutes()` (it automatically gets the `adminAuthRequired()` middleware).
+- Adding an admin page: create a `.vue` under `web/app/pages/admin/`, add an entry to `navItems` in `AdminLayout.vue`, use `useAdminGuard()` for login/forced-password guards, and call the backend via `adminRequest` in `web/app/utils/api.ts` (write requests automatically include the CSRF header).
 
 ## Local dev
 

@@ -22,6 +22,11 @@ Environment variables override config after `config.toml` is loaded. Sections no
 | `ACCESS_PROXY` | `[access].proxy` | Upstream SOCKS5 proxy URL; set to empty string to clear |
 | `MAX_IMAGES` | `[download].maxImages` | Max images per batch offline download |
 | `NODES` | `[[nodes]]` | Acceleration node URLs, comma-separated (names auto-derived from hostnames); setting it **replaces** the file list, empty string clears it |
+| `ADMIN_ENABLED` | `[admin].enabled` | Enable the admin panel (`true`/`false`) |
+| `ADMIN_USERNAME` | `[admin].username` | Admin username |
+| `ADMIN_PASSWORD` | `[admin].password` | Admin plaintext password; when set it takes precedence over `passwordHash` in the file (note: it overrides passwords changed in the panel) |
+| `ADMIN_SESSION_HOURS` | `[admin].sessionHours` | Regular login session lifetime (hours) |
+| `ADMIN_REMEMBER_DAYS` | `[admin].rememberDays` | "Remember me" session lifetime (days) |
 
 > **Behavior change**: `IP_WHITELIST` / `IP_BLACKLIST` used to be *appended* to the file list; they now fully *replace* it when set. Include the full list in the env var if you want to keep the file entries.
 

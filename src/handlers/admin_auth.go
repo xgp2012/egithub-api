@@ -1,0 +1,376 @@
+package handlers
+
+import (
+	"crypto/subtle"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/gin-gonic/gin"
+	"egithubapi/config"
+)
+
+const (
+	adminSessionCookie = "egithub_admin_session"
+	adminCSRFHeader    = "X-CSRF-Token"
+	adminCSRFCookie    = "egithub_admin_csrf"
+	// adminContextKey 会话在 gin.Context 中的键
+	adminContextKey = "admin_session"
+)
+
+// loginThrottle 登录失败限速：同一 IP 在窗口内失败过多则暂时拒绝。
+type loginThrottle struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+}
+
+var adminLoginThrottle = &loginThrottle{attempts: make(map[string][]time.Time)}
+
+const (
+	loginFailWindow  = 5 * time.Minute
+	loginFailMax     = 10
+	loginFailLockout = 2 * time.Minute
+)
+
+// allow 判断该 IP 是否允许继续尝试登录。
+func (t *loginThrottle) allow(ip string) (bool, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	recent := t.pruneLocked(ip, now)
+	if len(recent) >= loginFailMax {
+		// 锁定到最早失败记录滑出窗口为止
+		wait := recent[0].Add(loginFailLockout).Sub(now)
+		if wait > 0 {
+			return false, int(wait.Seconds()) + 1
+		}
+	}
+	return true, 0
+}
+
+func (t *loginThrottle) fail(ip string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	t.attempts[ip] = append(t.pruneLocked(ip, now), now)
+}
+
+func (t *loginThrottle) success(ip string) {
+	t.mu.Lock()
+	delete(t.attempts, ip)
+	t.mu.Unlock()
+}
+
+func (t *loginThrottle) pruneLocked(ip string, now time.Time) []time.Time {
+	list := t.attempts[ip]
+	kept := list[:0]
+	for _, at := range list {
+		if now.Sub(at) < loginFailWindow {
+			kept = append(kept, at)
+		}
+	}
+	if len(kept) == 0 {
+		delete(t.attempts, ip)
+		return nil
+	}
+	t.attempts[ip] = kept
+	return kept
+}
+
+func isHTTPSRequest(c *gin.Context) bool {
+	if c.Request.TLS != nil {
+		return true
+	}
+	proto := strings.ToLower(strings.TrimSpace(c.GetHeader("X-Forwarded-Proto")))
+	return proto == "https"
+}
+
+func setAdminCookies(c *gin.Context, sessionID, csrf string, maxAge int) {
+	secure := isHTTPSRequest(c)
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     adminSessionCookie,
+		Value:    sessionID,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+	// CSRF Cookie 需要被前端 JS 读取后放入请求头（双提交校验的辅助）
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     adminCSRFCookie,
+		Value:    csrf,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: false,
+		Secure:   secure,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func clearAdminCookies(c *gin.Context) {
+	setAdminCookies(c, "", "", -1)
+}
+
+// sameOrigin 校验 Origin/Referer（若存在）与当前 Host 一致，防止跨站请求伪造。
+func sameOrigin(c *gin.Context) bool {
+	origin := c.GetHeader("Origin")
+	if origin == "" {
+		origin = c.GetHeader("Referer")
+	}
+	if origin == "" {
+		// 非浏览器客户端（curl 等）不携带 Origin，交由 CSRF Token 校验
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, c.Request.Host)
+}
+
+// adminAuthRequired 管理 API 认证中间件：
+//   - 校验会话 Cookie；
+//   - 强制首次改密（mustChangePassword 时仅放行 /me、/password、/logout）；
+//   - 对写请求校验 CSRF Token 与同源。
+func adminAuthRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		cfg := config.GetConfig()
+		if !cfg.Admin.Enabled {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "管理后台未启用", "code": "ADMIN_DISABLED"})
+			return
+		}
+
+		sessionID, err := c.Cookie(adminSessionCookie)
+		if err != nil || sessionID == "" {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或会话已过期", "code": "UNAUTHORIZED"})
+			return
+		}
+		sess := DefaultSessionStore.Get(sessionID)
+		if sess == nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "未登录或会话已过期", "code": "UNAUTHORIZED"})
+			return
+		}
+
+		// 用户名变更或管理员被禁用后，旧会话立即失效
+		if !strings.EqualFold(sess.Username, cfg.Admin.Username) {
+			DefaultSessionStore.Delete(sess.ID)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "会话已失效，请重新登录", "code": "UNAUTHORIZED"})
+			return
+		}
+
+		// 写请求：CSRF Token 必须与会话内令牌一致，且 Origin 同源
+		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
+			if !sameOrigin(c) {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "跨站请求被拒绝", "code": "CSRF_FAILED"})
+				return
+			}
+			provided := c.GetHeader(adminCSRFHeader)
+			if subtle.ConstantTimeCompare([]byte(provided), []byte(sess.CSRFToken)) != 1 {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "CSRF 校验失败，请刷新页面后重试", "code": "CSRF_FAILED"})
+				return
+			}
+		}
+
+		// 首次登录强制改密：除查看会话、改密、登出外全部拒绝
+		if cfg.Admin.MustChangePassword() {
+			path := c.Request.URL.Path
+			allowed := path == "/api/admin/me" || path == "/api/admin/password" || path == "/api/admin/logout"
+			if !allowed {
+				c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+					"error": "首次登录必须修改默认密码",
+					"code":  "PASSWORD_CHANGE_REQUIRED",
+				})
+				return
+			}
+		}
+
+		c.Set(adminContextKey, sess)
+		c.Next()
+	}
+}
+
+func currentAdminSession(c *gin.Context) *session {
+	v, ok := c.Get(adminContextKey)
+	if !ok {
+		return nil
+	}
+	s, _ := v.(*session)
+	return s
+}
+
+// AdminLogin 处理 POST /api/admin/login。
+func AdminLogin(c *gin.Context) {
+	cfg := config.GetConfig()
+	if !cfg.Admin.Enabled {
+		c.JSON(http.StatusNotFound, gin.H{"error": "管理后台未启用", "code": "ADMIN_DISABLED"})
+		return
+	}
+
+	ip := c.ClientIP()
+	if ok, retryAfter := adminLoginThrottle.allow(ip); !ok {
+		c.Header("Retry-After", strconv.Itoa(retryAfter))
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "登录失败次数过多，请稍后再试", "code": "TOO_MANY_ATTEMPTS"})
+		return
+	}
+
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Remember bool   `json:"remember"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+
+	username := strings.TrimSpace(req.Username)
+	usernameOK := subtle.ConstantTimeCompare([]byte(username), []byte(cfg.Admin.Username)) == 1
+	passwordOK := cfg.Admin.VerifyAdminPassword(req.Password)
+	if !usernameOK || !passwordOK {
+		adminLoginThrottle.fail(ip)
+		// 统一错误信息，避免枚举用户名
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "用户名或密码错误", "code": "INVALID_CREDENTIALS"})
+		return
+	}
+
+	adminLoginThrottle.success(ip)
+	sess, err := DefaultSessionStore.Create(cfg.Admin.Username, ip, c.GetHeader("User-Agent"), req.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
+		return
+	}
+
+	maxAge := int(time.Until(sess.ExpiresAt).Seconds())
+	setAdminCookies(c, sess.ID, sess.CSRFToken, maxAge)
+
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"username":             cfg.Admin.Username,
+		"mustChangePassword":   cfg.Admin.MustChangePassword(),
+		"csrfToken":            sess.CSRFToken,
+		"expiresAt":            sess.ExpiresAt,
+		"sessionHours":         cfg.Admin.SessionHours,
+		"rememberDays":         cfg.Admin.RememberDays,
+	})
+}
+
+// AdminLogout 处理 POST /api/admin/logout。
+func AdminLogout(c *gin.Context) {
+	if sid, err := c.Cookie(adminSessionCookie); err == nil && sid != "" {
+		DefaultSessionStore.Delete(sid)
+	}
+	clearAdminCookies(c)
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// AdminMe 处理 GET /api/admin/me，返回当前会话信息。
+func AdminMe(c *gin.Context) {
+	cfg := config.GetConfig()
+	sess := currentAdminSession(c)
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, gin.H{
+		"username":           cfg.Admin.Username,
+		"mustChangePassword": cfg.Admin.MustChangePassword(),
+		"csrfToken":          sess.CSRFToken,
+		"expiresAt":          sess.ExpiresAt,
+		"remember":           sess.Remember,
+	})
+}
+
+// AdminChangePassword 处理 POST /api/admin/password。
+// 修改后写回 config.toml（bcrypt 哈希）并立即热生效；其它会话全部失效。
+func AdminChangePassword(c *gin.Context) {
+	var req struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
+		return
+	}
+
+	cfg := config.GetConfig()
+	if !cfg.Admin.VerifyAdminPassword(req.CurrentPassword) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "当前密码不正确", "code": "INVALID_PASSWORD"})
+		return
+	}
+	if err := validateAdminPassword(req.NewPassword); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error(), "code": "WEAK_PASSWORD"})
+		return
+	}
+	if req.NewPassword == req.CurrentPassword {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "新密码不能与当前密码相同", "code": "SAME_PASSWORD"})
+		return
+	}
+
+	hash, err := config.HashAdminPassword(req.NewPassword)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "生成密码哈希失败"})
+		return
+	}
+
+	next := cfg.Clone()
+	next.Admin.PasswordHash = hash
+	next.Admin.Password = ""
+
+	warnings, err := config.Save(next)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "保存配置失败: " + err.Error()})
+		return
+	}
+
+	// 除当前会话外，该用户其它会话全部失效
+	sess := currentAdminSession(c)
+	DefaultSessionStore.DeleteByUsername(cfg.Admin.Username)
+	if sess != nil {
+		// 当前会话在 DeleteByUsername 中被删除，需重新签发
+		newSess, cerr := DefaultSessionStore.Create(cfg.Admin.Username, c.ClientIP(), c.GetHeader("User-Agent"), sess.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays)
+		if cerr == nil {
+			maxAge := int(time.Until(newSess.ExpiresAt).Seconds())
+			setAdminCookies(c, newSess.ID, newSess.CSRFToken, maxAge)
+			c.JSON(http.StatusOK, gin.H{
+				"ok":          true,
+				"warnings":    warnings,
+				"csrfToken":   newSess.CSRFToken,
+				"expiresAt":   newSess.ExpiresAt,
+				"envOverride": strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")) != "",
+			})
+			return
+		}
+	}
+
+	c.JSON(http.StatusOK, gin.H{"ok": true, "warnings": warnings, "envOverride": strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")) != ""})
+}
+
+func validateAdminPassword(pw string) error {
+	if utf8.RuneCountInString(pw) < 8 {
+		return errString("新密码至少需要 8 个字符")
+	}
+	if len(pw) > 72 {
+		// bcrypt 仅取前 72 字节
+		return errString("新密码过长（最多 72 字节）")
+	}
+	var hasLetter, hasDigit bool
+	for _, r := range pw {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+			hasLetter = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		}
+	}
+	if !hasLetter || !hasDigit {
+		return errString("新密码需同时包含字母和数字")
+	}
+	return nil
+}
+
+type errString string
+
+func (e errString) Error() string { return string(e) }

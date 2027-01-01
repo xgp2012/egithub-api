@@ -131,5 +131,29 @@ func overrideFromEnv(cfg *AppConfig) []string {
 		}
 	}
 
+	setBool("ADMIN_ENABLED", &cfg.Admin.Enabled)
+	if val := strings.TrimSpace(os.Getenv("ADMIN_USERNAME")); val != "" {
+		cfg.Admin.Username = val
+	}
+	if val, ok := os.LookupEnv("ADMIN_PASSWORD"); ok && val != "" {
+		// 明文环境变量密码优先于文件中的哈希
+		cfg.Admin.Password = val
+		cfg.Admin.PasswordHash = ""
+	}
+	if val := os.Getenv("ADMIN_SESSION_HOURS"); val != "" {
+		if n, err := strconv.Atoi(val); err == nil && n > 0 {
+			cfg.Admin.SessionHours = n
+		} else {
+			warn("环境变量 ADMIN_SESSION_HOURS=%q 非法（需正整数），已忽略", val)
+		}
+	}
+	if val := os.Getenv("ADMIN_REMEMBER_DAYS"); val != "" {
+		if n, err := strconv.Atoi(val); err == nil && n > 0 {
+			cfg.Admin.RememberDays = n
+		} else {
+			warn("环境变量 ADMIN_REMEMBER_DAYS=%q 非法（需正整数），已忽略", val)
+		}
+	}
+
 	return warnings
 }

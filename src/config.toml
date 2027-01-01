@@ -112,6 +112,20 @@ dataDir = "data/friends"
 enabled = false
 dataDir = "data/sponsors"
 
+# 管理后台（/admin 与 /api/admin/*）
+# 默认启用；默认账号 admin / admin，首次登录后必须修改密码。
+# 修改后的密码以 bcrypt 哈希保存在 passwordHash 字段，不会写入明文。
+# 也可通过环境变量 ADMIN_ENABLED / ADMIN_USERNAME / ADMIN_PASSWORD 覆盖。
+[admin]
+enabled = true
+username = "admin"
+# 初始密码的 bcrypt 哈希（对应默认密码 admin，首次登录强制修改）
+passwordHash = "$2a$10$zNwh/8oO5SmM7vIYuyLZ3.9OCBEO8h5qwemTJgghuvpLAIRoQWF4G"
+# 普通登录会话有效期（小时）
+sessionHours = 24
+# 勾选「记住我」后的会话有效期（天）
+rememberDays = 7
+
 # 加速节点列表（本服务的其他部署地址），配置后展示在前端页面供用户切换
 # name 留空时自动使用域名；url 必须为 http:// 或 https:// 完整地址
 # 留空（删除或注释全部节点）时前端仅使用当前站点域名

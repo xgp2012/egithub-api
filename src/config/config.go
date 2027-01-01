@@ -24,6 +24,23 @@ import (
 
 var configSnapshot atomic.Pointer[AppConfig]
 
+// configAppliedHooks 配置快照发布后的运行期钩子（如重初始化限流器、HTTP 客户端）。
+// 仅在启动阶段注册，之后只读遍历，无需加锁。
+var configAppliedHooks []func(*AppConfig)
+
+// OnConfigApplied 注册配置快照发布后的回调；回调在 LoadConfig / Save / Reload 成功后触发。
+func OnConfigApplied(fn func(*AppConfig)) {
+	configAppliedHooks = append(configAppliedHooks, fn)
+}
+
+// publish 发布不可变快照并通知运行期钩子。
+func publish(cfg *AppConfig) {
+	configSnapshot.Store(cfg)
+	for _, fn := range configAppliedHooks {
+		fn(cfg)
+	}
+}
+
 func init() {
 	// 未调用 LoadConfig 前提供合法默认快照，保证 GetConfig 永不返回 nil
 	configSnapshot.Store(DefaultConfig())
@@ -37,35 +54,52 @@ func GetConfig() *AppConfig {
 // LoadConfig 加载配置并发布快照。
 // 配置文件缺失时使用默认配置；解析或校验失败返回 error，由调用方决定是否终止启动。
 func LoadConfig() error {
-	cfg := DefaultConfig()
-	path := configFilePath()
+	cfg, warnings, err := loadFromPath(configFilePath())
+	printWarnings(warnings)
+	if err != nil {
+		return err
+	}
+	publish(cfg)
+	return nil
+}
 
-	if data, err := os.ReadFile(path); err == nil {
-		warnings, err := decodeTOML(cfg, data)
-		printWarnings(warnings)
-		if err != nil {
-			return fmt.Errorf("解析配置文件 %s 失败: %w", path, err)
+// loadFromPath 走完整加载管线：默认值 → TOML → 环境变量 → 内容目录解析 → 校验 → 冻结。
+func loadFromPath(path string) (*AppConfig, []string, error) {
+	cfg := DefaultConfig()
+	var warnings []string
+
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		w, decodeErr := decodeTOML(cfg, data)
+		warnings = append(warnings, w...)
+		if decodeErr != nil {
+			return nil, warnings, fmt.Errorf("解析配置文件 %s 失败: %w", path, decodeErr)
 		}
-	} else {
-		fmt.Printf("未找到配置文件 %s，使用默认配置\n", path)
+	case os.IsNotExist(err):
+		warnings = append(warnings, fmt.Sprintf("未找到配置文件 %s，使用默认配置", path))
+	default:
+		return nil, warnings, fmt.Errorf("读取配置文件 %s 失败: %w", path, err)
 	}
 
-	printWarnings(overrideFromEnv(cfg))
+	warnings = append(warnings, overrideFromEnv(cfg)...)
 
 	// 内容目录（友链/赞助商）相对路径统一基于配置文件所在目录解析：
 	// deb/rpm 部署 → /etc/egithubapi/data/...；Docker → /app/data/...；本地开发 → src/data/...
 	// 必须在 validate 之前完成，保证快照中存储的是最终绝对路径
 	resolveContentDirs(cfg, filepath.Dir(path))
 
-	warnings, err := validate(cfg)
-	printWarnings(warnings)
+	w, err := validate(cfg)
+	warnings = append(warnings, w...)
 	if err != nil {
-		return err
+		return nil, warnings, err
+	}
+	if cfg.Admin.Enabled && cfg.Admin.MustChangePassword() {
+		warnings = append(warnings, "管理后台正在使用默认密码 admin/admin，首次登录后必须修改密码")
 	}
 
 	freeze(cfg)
-	configSnapshot.Store(cfg)
-	return nil
+	return cfg, warnings, nil
 }
 
 func printWarnings(warnings []string) {
@@ -79,6 +113,11 @@ func configFilePath() string {
 		return path
 	}
 	return "config.toml"
+}
+
+// ConfigPath 返回当前生效的配置文件路径（CONFIG_PATH 或 ./config.toml）。
+func ConfigPath() string {
+	return configFilePath()
 }
 
 // resolveContentDirs 将 friends/sponsors 的 dataDir 中的相对路径
@@ -108,4 +147,19 @@ func freeze(cfg *AppConfig) {
 	}
 	cfg.Registries = registries
 	cfg.Nodes = append([]NodeConfig(nil), cfg.Nodes...)
+	cfg.Security.WhiteList = nonNilStrings(cfg.Security.WhiteList)
+	cfg.Security.BlackList = nonNilStrings(cfg.Security.BlackList)
+	cfg.Access.WhiteList = nonNilStrings(cfg.Access.WhiteList)
+	cfg.Access.BlackList = nonNilStrings(cfg.Access.BlackList)
+	if cfg.Nodes == nil {
+		cfg.Nodes = []NodeConfig{}
+	}
+}
+
+// nonNilStrings 保证切片非 nil，便于 JSON 输出为 [] 而不是 null。
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }

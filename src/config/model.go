@@ -61,6 +61,29 @@ type ContentFeedConfig struct {
 	DataDir string `toml:"dataDir"`
 }
 
+// AdminConfig 管理后台配置。
+//
+// 默认启用；首次登录强制修改默认密码（admin/admin）。密码字段可写明文
+// （toml:"password"）或 bcrypt 哈希（toml:"passwordHash"），后台修改密码时
+// 统一写回 bcrypt 哈希。环境变量 ADMIN_USERNAME / ADMIN_PASSWORD 可覆盖。
+type AdminConfig struct {
+	Enabled      bool   `toml:"enabled" json:"enabled"`
+	Username     string `toml:"username" json:"username"`
+	Password     string `toml:"password,omitempty" json:"-"`
+	PasswordHash string `toml:"passwordHash,omitempty" json:"-"`
+	SessionHours int    `toml:"sessionHours" json:"sessionHours"`
+	RememberDays int    `toml:"rememberDays" json:"rememberDays"`
+}
+
+// MustChangePassword 是否仍在使用默认凭据（admin/admin）或尚未设置密码。
+// 明文密码比较为常量时间；bcrypt 哈希仅在等于默认密码的哈希时判定。
+func (a AdminConfig) MustChangePassword() bool {
+	if a.PasswordHash != "" {
+		return a.PasswordHash == DefaultAdminPasswordHash
+	}
+	return a.Password == "" || a.Password == DefaultAdminPassword
+}
+
 // AppConfig 应用配置。
 //
 // 并发约定：LoadConfig 成功后通过 atomic 快照发布，GetConfig() 返回的快照
@@ -77,4 +100,5 @@ type AppConfig struct {
 	Nodes      []NodeConfig               `toml:"nodes"`
 	Friends    ContentFeedConfig          `toml:"friends"`
 	Sponsors   ContentFeedConfig          `toml:"sponsors"`
+	Admin      AdminConfig                `toml:"admin"`
 }

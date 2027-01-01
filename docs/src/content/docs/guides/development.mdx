@@ -54,6 +54,16 @@ var githubExps = []*regexp.Regexp{
 
 > Go 侧 SPA 路由是显式枚举的；未注册的路径会落入 NoRoute 的 GitHub 代理兜底并返回 403。
 
+## 管理后台
+
+管理后台位于 `web/app/pages/admin/`（`/admin` 父级布局 + `login`、`force-password`、`index` 仪表盘、`config`、`registries`、`friends`、`sponsors`、`cache`），API 位于 `src/handlers/admin.go`、`admin_auth.go`、`admin_session.go`，请求统计位于 `src/utils/stats.go`。
+
+- 默认启用，默认账号 `admin` / `admin`，首次登录强制改密；配置段 `[admin]`（见 [config.toml 参考](/configuration/reference/#admin)）。
+- 认证：内存会话 + `HttpOnly` Cookie，写请求校验 `X-CSRF-Token` 与同源；登录失败按 IP 限速。
+- 保存配置：`config.Save()` 校验 → 备份 `.bak` → 原子重写 `config.toml` → 发布快照并触发 `config.OnConfigApplied` 钩子重建 HTTP 客户端、限流器、Docker 代理与镜像下载器。
+- 新增管理 API：在 `RegisterAdminRoutes()` 的 `api` 路由组中注册（自动带 `adminAuthRequired()` 中间件）。
+- 新增管理页面：在 `web/app/pages/admin/` 下新增 `.vue`，并在 `AdminLayout.vue` 的 `navItems` 中加入入口；管理页面通过 `useAdminGuard()` 做登录与强制改密守卫，通过 `web/app/utils/api.ts` 中的 `adminRequest` 发起请求（写请求自动附带 CSRF 头）。
+
 ## 本地开发
 
 ```bash
