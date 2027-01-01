@@ -32,7 +32,7 @@ async function onClear() {
   clearing.value = true
   try {
     const res = await clearAdminCache()
-    Message.success(`已清空缓存，共移除 ${res.removed} 个条目`)
+    Message.success(`已清空缓存，共移除 ${res.removed ?? 0} 个条目`)
     await load()
   } catch (e) {
     Message.error(errorMessage(e, '清空缓存失败'))

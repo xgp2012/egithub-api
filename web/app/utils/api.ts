@@ -300,7 +300,8 @@ export interface AdminRateLimit {
 export interface AdminServer {
   host: string
   port: number
-  fileSize: number
+  /** 后端 ByteSize 通过 TextMarshaler 序列化为字符串（如 "2147483648"） */
+  fileSize: string
   enableH2C: boolean
   enableFrontend: boolean
 }

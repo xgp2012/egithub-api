@@ -2,49 +2,49 @@ package config
 
 // RegistryMapping Registry映射配置
 type RegistryMapping struct {
-	Upstream string `toml:"upstream"`
-	AuthHost string `toml:"authHost"`
-	AuthType string `toml:"authType"`
-	Enabled  bool   `toml:"enabled"`
+	Upstream string `toml:"upstream" json:"upstream"`
+	AuthHost string `toml:"authHost" json:"authHost"`
+	AuthType string `toml:"authType" json:"authType"`
+	Enabled  bool   `toml:"enabled" json:"enabled"`
 }
 
 // ServerConfig 服务监听与基础开关
 type ServerConfig struct {
-	Host           string   `toml:"host"`
-	Port           int      `toml:"port"`
-	FileSize       ByteSize `toml:"fileSize"`
-	EnableH2C      bool     `toml:"enableH2C"`
-	EnableFrontend bool     `toml:"enableFrontend"`
+	Host           string   `toml:"host" json:"host"`
+	Port           int      `toml:"port" json:"port"`
+	FileSize       ByteSize `toml:"fileSize" json:"fileSize"`
+	EnableH2C      bool     `toml:"enableH2C" json:"enableH2C"`
+	EnableFrontend bool     `toml:"enableFrontend" json:"enableFrontend"`
 }
 
 // RateLimitConfig IP 令牌桶限流参数
 type RateLimitConfig struct {
-	RequestLimit int     `toml:"requestLimit"`
-	PeriodHours  float64 `toml:"periodHours"`
+	RequestLimit int     `toml:"requestLimit" json:"requestLimit"`
+	PeriodHours  float64 `toml:"periodHours" json:"periodHours"`
 }
 
 // SecurityConfig IP 层黑白名单（限流豁免 / 封禁）
 type SecurityConfig struct {
-	WhiteList []string `toml:"whiteList"`
-	BlackList []string `toml:"blackList"`
+	WhiteList []string `toml:"whiteList" json:"whiteList"`
+	BlackList []string `toml:"blackList" json:"blackList"`
 }
 
 // AccessConfig 仓库层黑白名单与出站代理
 type AccessConfig struct {
-	WhiteList []string `toml:"whiteList"`
-	BlackList []string `toml:"blackList"`
-	Proxy     string   `toml:"proxy"`
+	WhiteList []string `toml:"whiteList" json:"whiteList"`
+	BlackList []string `toml:"blackList" json:"blackList"`
+	Proxy     string   `toml:"proxy" json:"proxy"`
 }
 
 // DownloadConfig 离线镜像下载限制
 type DownloadConfig struct {
-	MaxImages int `toml:"maxImages"`
+	MaxImages int `toml:"maxImages" json:"maxImages"`
 }
 
 // TokenCacheConfig Token / Manifest 内存缓存
 type TokenCacheConfig struct {
-	Enabled    bool     `toml:"enabled"`
-	DefaultTTL Duration `toml:"defaultTTL"`
+	Enabled    bool     `toml:"enabled" json:"enabled"`
+	DefaultTTL Duration `toml:"defaultTTL" json:"defaultTTL"`
 }
 
 // NodeConfig 前端展示的加速节点（本服务的其他部署地址）
@@ -57,8 +57,8 @@ type NodeConfig struct {
 // 数据以「一条一个 TOML 文件」的形式存放在服务器本地 dataDir 中，不入仓库；
 // dataDir 相对路径基于配置文件所在目录解析（见 LoadConfig 的 resolveContentDirs）。
 type ContentFeedConfig struct {
-	Enabled bool   `toml:"enabled"`
-	DataDir string `toml:"dataDir"`
+	Enabled bool   `toml:"enabled" json:"enabled"`
+	DataDir string `toml:"dataDir" json:"dataDir"`
 }
 
 // AdminConfig 管理后台配置。

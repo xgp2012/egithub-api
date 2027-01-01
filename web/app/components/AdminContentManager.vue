@@ -48,9 +48,9 @@ async function load() {
   error.value = ''
   try {
     const res = await fetchAdminContent(props.kind)
-    items.value = res.items || []
-    enabled.value = res.enabled
-    dataDir.value = res.dataDir || ''
+    items.value = Array.isArray(res.items) ? res.items : []
+    enabled.value = res.enabled ?? false
+    dataDir.value = res.dataDir ?? ''
   } catch (e) {
     error.value = errorMessage(e, '加载列表失败')
   } finally {
@@ -66,15 +66,20 @@ function openCreate() {
 }
 
 function openEdit(item: AdminContentItem) {
-  editingSlug.value = item.slug
-  form.value = { ...item }
+  editingSlug.value = item.slug ?? ''
+  form.value = {
+    ...item,
+    slug: item.slug ?? '',
+    name: item.name ?? '',
+    url: item.url ?? '',
+  }
   formError.value = ''
   dialogOpen.value = true
 }
 
 function validateForm(): string {
-  if (!form.value.name?.trim()) return '名称不能为空'
-  const url = (form.value.url || '').trim()
+  if (!String(form.value.name ?? '').trim()) return '名称不能为空'
+  const url = String(form.value.url ?? '').trim()
   if (!/^https?:\/\/[^/\s]+/i.test(url)) return '链接需为 http:// 或 https:// 完整地址'
   if (!editingSlug.value && form.value.slug && !/^[a-z0-9_-]{1,64}$/.test(form.value.slug)) {
     return '标识只能包含小写字母、数字、短横线和下划线'
@@ -87,11 +92,14 @@ async function onSubmit() {
   if (formError.value) return
   saving.value = true
   try {
+    // fuxsto-design 的 Input 始终 emit 字符串；tier 需转回整数，否则后端 int 字段反序列化失败
+    const tier = Number(form.value.tier)
+    const payload: AdminContentItem = { ...form.value, tier: Number.isFinite(tier) ? Math.trunc(tier) : 0 }
     if (editingSlug.value) {
-      await updateAdminContent(props.kind, editingSlug.value, form.value)
+      await updateAdminContent(props.kind, editingSlug.value, payload)
       Message.success('条目已更新')
     } else {
-      await createAdminContent(props.kind, form.value)
+      await createAdminContent(props.kind, payload)
       Message.success('条目已创建')
     }
     dialogOpen.value = false

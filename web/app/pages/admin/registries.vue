@@ -44,14 +44,15 @@ async function load() {
   error.value = ''
   try {
     const cfg = await fetchAdminConfig()
-    rows.value = Object.entries(cfg.registries || {})
+    const registries = cfg?.registries ?? {}
+    rows.value = Object.entries(registries)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([domain, m]) => ({
         domain,
-        upstream: m.upstream,
-        authHost: m.authHost,
-        authType: m.authType || 'anonymous',
-        enabled: m.enabled,
+        upstream: m?.upstream ?? '',
+        authHost: m?.authHost ?? '',
+        authType: m?.authType || 'anonymous',
+        enabled: Boolean(m?.enabled),
       }))
   } catch (e) {
     error.value = errorMessage(e, '加载 Registry 映射失败')
@@ -73,7 +74,7 @@ async function onSave() {
   warnings.value = []
   const map: Record<string, AdminRegistryMapping> = {}
   for (const row of rows.value) {
-    const domain = row.domain.trim().toLowerCase()
+    const domain = (row.domain || '').trim().toLowerCase()
     if (!domain) {
       error.value = 'Registry 域名不能为空'
       return
@@ -83,8 +84,8 @@ async function onSave() {
       return
     }
     map[domain] = {
-      upstream: row.upstream.trim(),
-      authHost: row.authHost.trim(),
+      upstream: (row.upstream || '').trim(),
+      authHost: (row.authHost || '').trim(),
       authType: row.authType || 'anonymous',
       enabled: row.enabled,
     }

@@ -30,7 +30,8 @@ onMounted(async () => {
 
 async function onSubmit() {
   error.value = ''
-  if (!username.value.trim()) {
+  const name = (username.value || '').trim()
+  if (!name) {
     error.value = '请输入用户名'
     return
   }
@@ -40,7 +41,7 @@ async function onSubmit() {
   }
   loading.value = true
   try {
-    const res = await login(username.value.trim(), password.value, remember.value)
+    const res = await login(name, password.value, remember.value)
     Message.success('登录成功')
     await router.replace(res.mustChangePassword ? '/admin/force-password' : '/admin')
   } catch (e) {
@@ -65,6 +66,10 @@ async function onSubmit() {
       </div>
 
       <div class="rounded-2xl border border-border/70 bg-background/60 p-6 shadow-sm backdrop-blur-sm">
+        <div v-if="state.error" class="mb-4">
+          <Alert type="error" :title="state.error" />
+        </div>
+
         <div v-if="checking" class="py-6 text-center text-sm text-muted-foreground">正在检查登录状态…</div>
 
         <template v-else-if="!state.enabled">

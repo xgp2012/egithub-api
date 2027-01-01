@@ -34,6 +34,8 @@ const saving = ref(false)
 const reloading = ref(false)
 const error = ref('')
 const warnings = ref<string[]>([])
+// 只有成功读取到结构完整的配置后才允许保存，避免把兜底空值写回后端
+const configLoaded = ref(false)
 
 // 表单模型（与后端配置结构对齐）
 const host = ref('')
@@ -68,48 +70,115 @@ const newPassword = ref('')
 const confirmPassword = ref('')
 const changingPassword = ref(false)
 
-const linesToList = (text: string) =>
-  text
+const linesToList = (text?: string) =>
+  (text || '')
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean)
 
-const listToLines = (list?: string[]) => (list || []).join('\n')
+const listToLines = (list?: string[]) => (Array.isArray(list) ? list : []).join('\n')
 
-function applyConfig(cfg: AdminConfig) {
-  host.value = cfg.server.host
-  port.value = cfg.server.port
-  fileSize.value = String(cfg.server.fileSize)
-  enableH2C.value = cfg.server.enableH2C
-  enableFrontend.value = cfg.server.enableFrontend
-  requestLimit.value = cfg.rateLimit.requestLimit
-  periodHours.value = cfg.rateLimit.periodHours
-  ipWhiteList.value = listToLines(cfg.security.whiteList)
-  ipBlackList.value = listToLines(cfg.security.blackList)
-  accessWhiteList.value = listToLines(cfg.access.whiteList)
-  accessBlackList.value = listToLines(cfg.access.blackList)
-  accessProxy.value = cfg.access.proxy || ''
-  maxImages.value = cfg.download.maxImages
-  cacheEnabled.value = cfg.tokenCache.enabled
-  cacheTTL.value = cfg.tokenCache.defaultTTL
-  nodes.value = (cfg.nodes || []).map((n) => ({ name: n.name, url: n.url }))
-  friendsEnabled.value = cfg.friends.enabled
-  friendsDataDir.value = cfg.friends.dataDir
-  sponsorsEnabled.value = cfg.sponsors.enabled
-  sponsorsDataDir.value = cfg.sponsors.dataDir
-  adminEnabled.value = cfg.admin.enabled
-  adminUsername.value = cfg.admin.username
-  sessionHours.value = cfg.admin.sessionHours
-  rememberDays.value = cfg.admin.rememberDays
-  envPasswordOverride.value = cfg.admin.envPasswordOverride
-  state.value.username = cfg.admin.username
+// 每段至少应出现一个预期的 camelCase 字段。整段字段都取不到时，通常意味着
+// 后端结构体缺少 json 标签（返回 PascalCase）；此时仍按默认值渲染，但会禁用保存并提示，
+// 避免空表单覆盖真实配置。单个字段缺失不会触发该检查，而是由 applyConfig 按空值兜底。
+const EXPECTED_FIELDS: Record<string, readonly string[]> = {
+  server: ['host', 'port', 'fileSize', 'enableH2C', 'enableFrontend'],
+  rateLimit: ['requestLimit', 'periodHours'],
+  security: ['whiteList', 'blackList'],
+  access: ['whiteList', 'blackList', 'proxy'],
+  download: ['maxImages'],
+  tokenCache: ['enabled', 'defaultTTL'],
+  friends: ['enabled', 'dataDir'],
+  sponsors: ['enabled', 'dataDir'],
+  admin: ['enabled', 'username', 'sessionHours', 'rememberDays', 'envPasswordOverride'],
+}
+
+function missingConfigSections(cfg: AdminConfig | null | undefined): string[] {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) {
+    return [...Object.keys(EXPECTED_FIELDS), 'nodes']
+  }
+  const raw = cfg as unknown as Record<string, unknown>
+  const missing = Object.entries(EXPECTED_FIELDS)
+    .filter(([key, fields]) => {
+      const section = raw[key]
+      if (!section || typeof section !== 'object' || Array.isArray(section)) return true
+      const actual = Object.keys(section)
+      return !fields.some((field) => actual.includes(field))
+    })
+    .map(([key]) => key)
+  if (!Array.isArray(raw.nodes)) missing.push('nodes')
+  return missing
+}
+
+function applyConfig(cfg: AdminConfig | null | undefined) {
+  // 逐项兜底：后端字段缺失或为 null 时使用类型安全的默认值，避免 undefined 流入表单
+  const server = cfg?.server
+  host.value = server?.host ?? ''
+  port.value = server?.port ?? 5000
+  fileSize.value = String(server?.fileSize ?? '')
+  enableH2C.value = server?.enableH2C ?? false
+  enableFrontend.value = server?.enableFrontend ?? true
+
+  const rateLimit = cfg?.rateLimit
+  requestLimit.value = rateLimit?.requestLimit ?? 500
+  periodHours.value = rateLimit?.periodHours ?? 3
+
+  const security = cfg?.security
+  ipWhiteList.value = listToLines(security?.whiteList)
+  ipBlackList.value = listToLines(security?.blackList)
+
+  const access = cfg?.access
+  accessWhiteList.value = listToLines(access?.whiteList)
+  accessBlackList.value = listToLines(access?.blackList)
+  accessProxy.value = access?.proxy ?? ''
+
+  maxImages.value = cfg?.download?.maxImages ?? 10
+
+  const tokenCache = cfg?.tokenCache
+  cacheEnabled.value = tokenCache?.enabled ?? true
+  cacheTTL.value = tokenCache?.defaultTTL ?? ''
+
+  const rawNodes = cfg?.nodes
+  nodes.value = (Array.isArray(rawNodes) ? rawNodes : []).map((n) => ({
+    name: n?.name ?? '',
+    url: n?.url ?? '',
+  }))
+
+  const friends = cfg?.friends
+  friendsEnabled.value = friends?.enabled ?? false
+  friendsDataDir.value = friends?.dataDir ?? ''
+
+  const sponsors = cfg?.sponsors
+  sponsorsEnabled.value = sponsors?.enabled ?? false
+  sponsorsDataDir.value = sponsors?.dataDir ?? ''
+
+  const admin = cfg?.admin
+  adminEnabled.value = admin?.enabled ?? true
+  adminUsername.value = admin?.username ?? ''
+  sessionHours.value = admin?.sessionHours ?? 24
+  rememberDays.value = admin?.rememberDays ?? 7
+  envPasswordOverride.value = admin?.envPasswordOverride ?? false
+  state.value.username = adminUsername.value
+}
+
+// 应用配置响应并返回缺失的顶层字段；空数组表示结构完整
+function applyConfigResponse(cfg: AdminConfig | null | undefined): string[] {
+  const missing = missingConfigSections(cfg)
+  applyConfig(cfg)
+  return missing
 }
 
 async function load() {
   loading.value = true
   error.value = ''
+  configLoaded.value = false
   try {
-    applyConfig(await fetchAdminConfig())
+    const missing = applyConfigResponse(await fetchAdminConfig())
+    if (missing.length) {
+      error.value = `配置响应结构异常（${missing.join('、')}）：字段缺失或键名未按 camelCase 返回。已按默认值展示并禁用保存，请检查后端接口`
+      return
+    }
+    configLoaded.value = true
   } catch (e) {
     error.value = errorMessage(e, '加载配置失败')
   } finally {
@@ -132,9 +201,9 @@ async function onSave() {
   try {
     const res = await updateAdminConfig({
       server: {
-        host: host.value.trim(),
+        host: (host.value || '').trim(),
         port: Number(port.value),
-        fileSize: fileSize.value.trim(),
+        fileSize: (fileSize.value || '').trim(),
         enableH2C: enableH2C.value,
         enableFrontend: enableFrontend.value,
       },
@@ -149,27 +218,35 @@ async function onSave() {
       access: {
         whiteList: linesToList(accessWhiteList.value),
         blackList: linesToList(accessBlackList.value),
-        proxy: accessProxy.value.trim(),
+        proxy: (accessProxy.value || '').trim(),
       },
       download: { maxImages: Number(maxImages.value) },
       tokenCache: {
         enabled: cacheEnabled.value,
-        defaultTTL: cacheTTL.value.trim(),
+        defaultTTL: (cacheTTL.value || '').trim(),
       },
       nodes: nodes.value
-        .map((n) => ({ name: n.name.trim(), url: n.url.trim() }))
+        .map((n) => ({ name: (n.name || '').trim(), url: (n.url || '').trim() }))
         .filter((n) => n.url),
-      friends: { enabled: friendsEnabled.value, dataDir: friendsDataDir.value.trim() },
-      sponsors: { enabled: sponsorsEnabled.value, dataDir: sponsorsDataDir.value.trim() },
+      friends: { enabled: friendsEnabled.value, dataDir: (friendsDataDir.value || '').trim() },
+      sponsors: { enabled: sponsorsEnabled.value, dataDir: (sponsorsDataDir.value || '').trim() },
       admin: {
         enabled: adminEnabled.value,
-        username: adminUsername.value.trim(),
+        username: (adminUsername.value || '').trim(),
         sessionHours: Number(sessionHours.value),
         rememberDays: Number(rememberDays.value),
       },
     })
     warnings.value = res.warnings || []
-    if (res.config) applyConfig(res.config)
+    if (res.config) {
+      const missing = applyConfigResponse(res.config)
+      if (missing.length) {
+        configLoaded.value = false
+        error.value = `配置已保存，但响应结构异常（${missing.join('、')}），已禁用保存，请重新加载确认`
+        return
+      }
+    }
+    configLoaded.value = true
     Message.success('配置已保存并立即生效')
   } catch (e) {
     error.value = errorMessage(e, '保存配置失败')
@@ -185,7 +262,15 @@ async function onReload() {
   try {
     const res = await reloadAdminConfig()
     warnings.value = res.warnings || []
-    if (res.config) applyConfig(res.config)
+    if (res.config) {
+      const missing = applyConfigResponse(res.config)
+      if (missing.length) {
+        configLoaded.value = false
+        error.value = `已从磁盘重载，但响应结构异常（${missing.join('、')}），已禁用保存，请检查后端接口`
+        return
+      }
+      configLoaded.value = true
+    }
     Message.success('已从磁盘重新加载配置')
   } catch (e) {
     error.value = errorMessage(e, '重载配置失败')
@@ -236,7 +321,7 @@ async function onChangePassword() {
   }
 }
 
-const canSave = computed(() => !loading.value && !saving.value)
+const canSave = computed(() => configLoaded.value && !loading.value && !saving.value)
 
 onMounted(() => {
   if (ready.value) load()

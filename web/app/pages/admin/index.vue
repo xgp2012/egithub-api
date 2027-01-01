@@ -61,12 +61,45 @@ const successRate = computed(() => {
   return `${((r.success / r.total) * 100).toFixed(1)}%`
 })
 
+// 仪表盘字段层级较深，逐项兜底避免个别字段缺失导致模板渲染崩溃
+function normalizeDashboard(res: AdminDashboardResponse): AdminDashboardResponse {
+  const requests = res?.requests
+  const cache = res?.cache
+  const rateLimit = res?.rateLimit
+  return {
+    ...res,
+    requests: {
+      total: requests?.total ?? 0,
+      success: requests?.success ?? 0,
+      clientError: requests?.clientError ?? 0,
+      serverError: requests?.serverError ?? 0,
+      blocked: requests?.blocked ?? 0,
+      startedAt: requests?.startedAt ?? '',
+      lastRequest: requests?.lastRequest ?? '',
+      byCategory: requests?.byCategory ?? {},
+      topPaths: requests?.topPaths ?? [],
+      avgLatencyMs: requests?.avgLatencyMs ?? 0,
+    },
+    cache: {
+      enabled: cache?.enabled ?? false,
+      ttl: cache?.ttl ?? '',
+      total: cache?.total ?? 0,
+      live: cache?.live ?? 0,
+      expired: cache?.expired ?? 0,
+    },
+    rateLimit: {
+      requestLimit: rateLimit?.requestLimit ?? 0,
+      periodHours: rateLimit?.periodHours ?? 0,
+    },
+  }
+}
+
 async function load(silent = false) {
   if (silent) refreshing.value = true
   else loading.value = true
   error.value = ''
   try {
-    data.value = await fetchAdminDashboard()
+    data.value = normalizeDashboard(await fetchAdminDashboard())
   } catch (e) {
     error.value = errorMessage(e, '加载仪表盘失败')
   } finally {
