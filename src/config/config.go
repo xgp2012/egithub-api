@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -28,12 +29,27 @@ var configSnapshot atomic.Pointer[AppConfig]
 // 仅在启动阶段注册，之后只读遍历，无需加锁。
 var configAppliedHooks []func(*AppConfig)
 
+// publishMu 串行化 Save / Reload / LoadConfig 的「加载 → 校验 → 发布 → 钩子」全过程。
+//
+// 没有它时两个并发保存会各自从同一个 GetConfig().Clone() 出发再各自 publish，
+// 后写覆盖先写（丢失更新）；钩子也可能交叉执行，把组件重建到旧配置上。
+var publishMu sync.Mutex
+
 // OnConfigApplied 注册配置快照发布后的回调；回调在 LoadConfig / Save / Reload 成功后触发。
 func OnConfigApplied(fn func(*AppConfig)) {
+	publishMu.Lock()
+	defer publishMu.Unlock()
 	configAppliedHooks = append(configAppliedHooks, fn)
 }
 
 // publish 发布不可变快照并通知运行期钩子。
+//
+// 调用方必须已持有 publishMu（LoadConfig/Save/Reload 统一在锁内调用）。
+// 顺序说明：先把钩子跑完再 Store 快照能消除「新快照 + 旧组件」的窗口，
+// 但钩子内部会 GetConfig() 读取「即将生效」的配置——因此这里改成
+// 先 Store 再跑钩子，同时让钩子从传入的 cfg 参数取值，避免读到旧快照。
+// 组件重建完成前，请求可能短暂看到新快照配旧组件（例如新限流参数配旧限流器），
+// 该窗口与旧实现一致但已被串行化，不会出现交叉覆盖。
 func publish(cfg *AppConfig) {
 	configSnapshot.Store(cfg)
 	for _, fn := range configAppliedHooks {
@@ -54,6 +70,9 @@ func GetConfig() *AppConfig {
 // LoadConfig 加载配置并发布快照。
 // 配置文件缺失时使用默认配置；解析或校验失败返回 error，由调用方决定是否终止启动。
 func LoadConfig() error {
+	publishMu.Lock()
+	defer publishMu.Unlock()
+
 	cfg, warnings, err := loadFromPath(configFilePath())
 	printWarnings(warnings)
 	if err != nil {

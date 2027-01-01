@@ -243,17 +243,40 @@ func adminGetConfig(c *gin.Context) {
 }
 
 // configUpdateRequest 管理后台提交的可编辑配置字段（全部可选，按字段覆盖）。
+//
+// 约定：非指针字段表示「整体替换该段」，指针字段表示「仅在该字段出现时覆盖」。
+// 列表与代理这类安全相关项必须用指针，否则只提交 whiteList 会把 blackList
+// 静默清空（安全防护失效），只提交 enabled 会关掉功能。
 type configUpdateRequest struct {
 	Server     *serverUpdate               `json:"server"`
 	RateLimit  *config.RateLimitConfig     `json:"rateLimit"`
-	Security   *config.SecurityConfig      `json:"security"`
-	Access     *config.AccessConfig        `json:"access"`
+	Security   *securityUpdate             `json:"security"`
+	Access     *accessUpdate               `json:"access"`
 	Download   *config.DownloadConfig      `json:"download"`
 	TokenCache *tokenCacheUpdate           `json:"tokenCache"`
 	Nodes      *[]config.NodeConfig        `json:"nodes"`
-	Friends    *config.ContentFeedConfig   `json:"friends"`
-	Sponsors   *config.ContentFeedConfig   `json:"sponsors"`
+	Friends    *contentFeedUpdate          `json:"friends"`
+	Sponsors   *contentFeedUpdate          `json:"sponsors"`
 	Admin      *adminUpdate                `json:"admin"`
+}
+
+// securityUpdate IP 层黑白名单，nil 表示本次不修改该字段。
+type securityUpdate struct {
+	WhiteList *[]string `json:"whiteList"`
+	BlackList *[]string `json:"blackList"`
+}
+
+// accessUpdate 仓库层黑白名单与出站代理，nil 表示本次不修改该字段。
+type accessUpdate struct {
+	WhiteList *[]string `json:"whiteList"`
+	BlackList *[]string `json:"blackList"`
+	Proxy     *string   `json:"proxy"`
+}
+
+// contentFeedUpdate 内容功能开关，nil 表示本次不修改该字段。
+type contentFeedUpdate struct {
+	Enabled *bool   `json:"enabled"`
+	DataDir *string `json:"dataDir"`
 }
 
 type serverUpdate struct {
@@ -312,13 +335,25 @@ func adminUpdateConfig(c *gin.Context) {
 		next.RateLimit = *req.RateLimit
 	}
 	if req.Security != nil {
-		next.Security.WhiteList = config.SanitizeList(req.Security.WhiteList)
-		next.Security.BlackList = config.SanitizeList(req.Security.BlackList)
+		// 只在字段出现时覆盖，避免「只提交 whiteList 就把 blackList 清空」
+		if req.Security.WhiteList != nil {
+			next.Security.WhiteList = config.SanitizeList(*req.Security.WhiteList)
+		}
+		if req.Security.BlackList != nil {
+			next.Security.BlackList = config.SanitizeList(*req.Security.BlackList)
+		}
 	}
 	if req.Access != nil {
-		next.Access.WhiteList = config.SanitizeList(req.Access.WhiteList)
-		next.Access.BlackList = config.SanitizeList(req.Access.BlackList)
-		next.Access.Proxy = strings.TrimSpace(req.Access.Proxy)
+		if req.Access.WhiteList != nil {
+			next.Access.WhiteList = config.SanitizeList(*req.Access.WhiteList)
+		}
+		if req.Access.BlackList != nil {
+			next.Access.BlackList = config.SanitizeList(*req.Access.BlackList)
+		}
+		if req.Access.Proxy != nil {
+			// 显式传空串表示清除代理
+			next.Access.Proxy = strings.TrimSpace(*req.Access.Proxy)
+		}
 	}
 	if req.Download != nil {
 		next.Download = *req.Download
@@ -347,15 +382,20 @@ func adminUpdateConfig(c *gin.Context) {
 		next.Nodes = nodes
 	}
 	if req.Friends != nil {
-		next.Friends.Enabled = req.Friends.Enabled
-		if strings.TrimSpace(req.Friends.DataDir) != "" {
-			next.Friends.DataDir = strings.TrimSpace(req.Friends.DataDir)
+		if req.Friends.Enabled != nil {
+			next.Friends.Enabled = *req.Friends.Enabled
+		}
+		// 允许显式传空串清空 dataDir（旧实现会忽略空值，无法清除错误配置）
+		if req.Friends.DataDir != nil {
+			next.Friends.DataDir = strings.TrimSpace(*req.Friends.DataDir)
 		}
 	}
 	if req.Sponsors != nil {
-		next.Sponsors.Enabled = req.Sponsors.Enabled
-		if strings.TrimSpace(req.Sponsors.DataDir) != "" {
-			next.Sponsors.DataDir = strings.TrimSpace(req.Sponsors.DataDir)
+		if req.Sponsors.Enabled != nil {
+			next.Sponsors.Enabled = *req.Sponsors.Enabled
+		}
+		if req.Sponsors.DataDir != nil {
+			next.Sponsors.DataDir = strings.TrimSpace(*req.Sponsors.DataDir)
 		}
 	}
 	if req.Admin != nil {

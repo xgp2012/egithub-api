@@ -33,21 +33,33 @@ type loginThrottle struct {
 
 var adminLoginThrottle = &loginThrottle{attempts: make(map[string][]time.Time)}
 
+func init() {
+	go adminLoginThrottle.cleanupRoutine()
+}
+
 const (
 	loginFailWindow  = 5 * time.Minute
 	loginFailMax     = 10
 	loginFailLockout = 2 * time.Minute
+	// maxLoginThrottleEntries 失败记录的最大 IP 数，防止大量来源撑爆内存
+	maxLoginThrottleEntries = 10000
 )
 
 // allow 判断该 IP 是否允许继续尝试登录。
+//
+// 锁定窗口以**最近一次**失败为起点，而不是最早一次。
+// 旧实现用 recent[0]+lockout 判断，若 10 次失败分散在超过 lockout（2 分钟）
+// 但小于 window（5 分钟）的区间内，锁定会在写入瞬间就已过期，
+// 攻击者按每 15~30 秒一次的节奏可持续爆破而永不触发锁定。
 func (t *loginThrottle) allow(ip string) (bool, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
 	recent := t.pruneLocked(ip, now)
 	if len(recent) >= loginFailMax {
-		// 锁定到最早失败记录滑出窗口为止
-		wait := recent[0].Add(loginFailLockout).Sub(now)
+		// 锁定到「最近一次失败 + 锁定时长」，保证慢速爆破也会被拦住
+		last := recent[len(recent)-1]
+		wait := last.Add(loginFailLockout).Sub(now)
 		if wait > 0 {
 			return false, int(wait.Seconds()) + 1
 		}
@@ -59,7 +71,36 @@ func (t *loginThrottle) fail(ip string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := time.Now()
+
+	// 容量保护：避免大量不同 IP 的失败记录无限增长。
+	// 超限时先清理窗口外的记录，仍然超限则清空整表（保留防护可用性，
+	// 攻击者需要同时占用 1 万个 IP 才能触发，代价远高于收益）。
+	if len(t.attempts) >= maxLoginThrottleEntries {
+		t.pruneAllLocked(now)
+		if len(t.attempts) >= maxLoginThrottleEntries {
+			t.attempts = make(map[string][]time.Time)
+		}
+	}
+
 	t.attempts[ip] = append(t.pruneLocked(ip, now), now)
+}
+
+// pruneAllLocked 清理所有 IP 的过期失败记录。
+func (t *loginThrottle) pruneAllLocked(now time.Time) {
+	for ip := range t.attempts {
+		t.pruneLocked(ip, now)
+	}
+}
+
+// cleanupRoutine 定期清理过期失败记录，避免长时间运行后内存滞留。
+func (t *loginThrottle) cleanupRoutine() {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		t.mu.Lock()
+		t.pruneAllLocked(time.Now())
+		t.mu.Unlock()
+	}
 }
 
 func (t *loginThrottle) success(ip string) {

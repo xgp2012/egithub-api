@@ -100,11 +100,29 @@ func Save(cfg *AppConfig) ([]string, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("配置不能为空")
 	}
+
+	// 串行化整个「克隆 → 校验 → 写盘 → 发布」过程：
+	// 并发保存时后一个会基于前一个已发布的结果，而不是同时从同一旧快照出发，
+	// 避免后写覆盖先写导致部分修改丢失。
+	publishMu.Lock()
+	defer publishMu.Unlock()
+
 	path := configFilePath()
 
 	candidate := cfg.Clone()
-	// 管理员密码只允许以 bcrypt 哈希形式落盘，避免明文写入 config.toml
-	if candidate.Admin.Password != "" {
+
+	// 环境变量 ADMIN_PASSWORD 覆盖时，快照里的 Admin.Password 是「临时密码」。
+	// 若照常落盘会给它生成哈希写入 config.toml，造成两个问题：
+	//   1. 敏感环境变量被悄悄持久化到文件
+	//   2. Save 不重跑 overrideFromEnv，保存后运行期密码与 env 的「覆盖」语义
+	//      不一致，排障困难
+	// 因此 env 覆盖期间保留磁盘上原有的 passwordHash，不把 env 值写回文件。
+	envPasswordActive := strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")) != ""
+	if envPasswordActive {
+		candidate.Admin.Password = ""
+		candidate.Admin.PasswordHash = existingPasswordHash(path)
+	} else if candidate.Admin.Password != "" {
+		// 管理员密码只允许以 bcrypt 哈希形式落盘，避免明文写入 config.toml
 		if candidate.Admin.PasswordHash == "" {
 			hash, err := HashAdminPassword(candidate.Admin.Password)
 			if err != nil {
@@ -139,6 +157,9 @@ func Save(cfg *AppConfig) ([]string, error) {
 
 // Reload 从磁盘重新读取配置文件并发布快照（环境变量覆盖仍然生效）。
 func Reload() ([]string, error) {
+	publishMu.Lock()
+	defer publishMu.Unlock()
+
 	cfg, warnings, err := loadFromPath(configFilePath())
 	if err != nil {
 		return warnings, err
@@ -237,6 +258,36 @@ func writeFileInPlace(path string, content []byte) error {
 }
 
 // SanitizeList 去除列表条目首尾空白并丢弃空条目。
+// existingPasswordHash 从磁盘上的配置文件读取已有的 passwordHash。
+//
+// 供「环境变量覆盖密码期间保存配置」时保留原文件凭据，
+// 避免把 env 中的临时密码固化进配置文件。文件不存在或解析失败时返回空串。
+func existingPasswordHash(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var probe struct {
+		Admin struct {
+			Password     string `toml:"password"`
+			PasswordHash string `toml:"passwordHash"`
+		} `toml:"admin"`
+	}
+	if err := toml.Unmarshal(data, &probe); err != nil {
+		return ""
+	}
+	// 文件里若写的是明文密码，转成哈希后返回，保持「文件只存哈希」的不变量
+	if probe.Admin.PasswordHash != "" {
+		return probe.Admin.PasswordHash
+	}
+	if probe.Admin.Password != "" {
+		if hash, err := HashAdminPassword(probe.Admin.Password); err == nil {
+			return hash
+		}
+	}
+	return ""
+}
+
 func SanitizeList(in []string) []string {
 	out := make([]string, 0, len(in))
 	for _, item := range in {
