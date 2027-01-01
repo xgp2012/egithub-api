@@ -287,6 +287,48 @@ published_port() {
         2>/dev/null | head -c 10
 }
 
+# container_exists 判断同名容器是否存在（含已停止的）
+container_exists() {
+    docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx "$CONTAINER_NAME"
+}
+
+# container_managed_by_compose 判断同名容器是否由当前目录的 compose 项目管理。
+# compose 通过 label 标识归属，非本项目的容器（例如早先用 docker run 创建的）
+# 与 compose 冲突，必须先移除，否则 compose up 会报 name already in use。
+container_managed_by_compose() {
+    project=$(docker inspect "$CONTAINER_NAME" \
+        --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)
+    workdir=$(docker inspect "$CONTAINER_NAME" \
+        --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' 2>/dev/null || true)
+
+    [ -n "$project" ] || return 1
+    # working_dir 可能因路径写法不同（软链/相对路径）不一致，只比较能否解析到同一目录
+    if [ -n "$workdir" ]; then
+        cur=$(cd "$DEPLOY_DIR" 2>/dev/null && pwd -P || printf '%s' "$DEPLOY_DIR")
+        old=$(cd "$workdir" 2>/dev/null && pwd -P || printf '%s' "$workdir")
+        [ "$cur" = "$old" ] || return 1
+    fi
+    return 0
+}
+
+# resolve_container_conflict 处理同名容器冲突：
+#   - 由当前 compose 项目管理的容器：交给 compose up 接管，不动
+#   - 其它来源的容器（docker run / 别的目录的 compose）：停止并移除
+resolve_container_conflict() {
+    container_exists || return 0
+
+    if container_managed_by_compose; then
+        info "检测到由本目录 compose 管理的容器，将由 compose 接管重建"
+        return 0
+    fi
+
+    warn "已存在同名容器 ${CONTAINER_NAME}（非本目录 compose 创建），将停止并移除"
+    info "其配置与数据在宿主机上，删除容器不会丢失"
+    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || \
+        die "移除已有容器失败，请手动执行：docker rm -f ${CONTAINER_NAME}"
+    ok "已移除旧容器"
+}
+
 # ---------- 主流程 ----------
 main_deploy() {
     printf '\n%s\n' "${C_BOLD}EGithubAPI Docker 部署${C_RESET}"
@@ -305,6 +347,10 @@ main_deploy() {
     # 目录
     [ -d "$DEPLOY_DIR" ] || die "部署目录不存在：$DEPLOY_DIR"
     cd "$DEPLOY_DIR"
+
+    # 同名容器冲突：必须在选端口之前处理，
+    # 否则旧容器占用的端口会被误判为「被其它程序占用」而顺延。
+    resolve_container_conflict
 
     # 端口
     PICKED_PORT=$(pick_port)
@@ -329,7 +375,16 @@ main_deploy() {
     # 启动
     info "启动容器"
     if [ -n "$dc" ]; then
-        $dc up -d --remove-orphans
+        # 再次确保没有同名游离容器，然后交给 compose 创建/重建
+        resolve_container_conflict
+        if ! $dc up -d --remove-orphans; then
+            err "compose 启动失败"
+            warn "排查建议："
+            warn "  1) 确认端口 ${PICKED_PORT} 未被占用：ss -ltnp | grep ':${PICKED_PORT}'"
+            warn "  2) 查看同名容器：docker ps -a --filter name=${CONTAINER_NAME}"
+            warn "  3) 手动清理后重试：docker rm -f ${CONTAINER_NAME}"
+            die "部署中止"
+        fi
     else
         docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
         docker run -d \
@@ -397,10 +452,14 @@ main_upgrade() {
     [ -f docker-compose.yml ] || die "未找到 docker-compose.yml，请先执行 ./deploy-docker.sh"
     info "拉取最新镜像"
     docker pull "$IMAGE" || warn "拉取失败，将继续使用本地镜像"
+
+    # 容器可能是早先用 docker run 创建的，与 compose 同名冲突，先清理
+    resolve_container_conflict
+
     info "重建容器（配置与数据保留）"
     dc=$(compose_cmd)
     if [ -n "$dc" ]; then
-        $dc up -d --remove-orphans
+        $dc up -d --remove-orphans || die "升级失败，请查看 docker compose logs"
     else
         die "升级需要 docker compose，请先安装 Compose 插件"
     fi
