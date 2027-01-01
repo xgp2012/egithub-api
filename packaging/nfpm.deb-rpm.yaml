@@ -8,7 +8,7 @@ priority: optional
 maintainer: LiStudioorg
 description: Docker and GitHub acceleration proxy server
 vendor: LiStudioorg
-homepage: https://github.com/LiStudioorg/EGithubAPI
+homepage: https://github.com/xgp2012/egithub-api
 license: MIT
 
 contents:

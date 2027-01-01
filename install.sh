@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-REPO="${REPO:-LiStudioorg/EGithubAPI}"
+REPO="${REPO:-xgp2012/egithub-api}"
 VERSION="${VERSION:-latest}"
 TMP_DIR="${TMP_DIR:-/tmp/EGithubAPI-install}"
 

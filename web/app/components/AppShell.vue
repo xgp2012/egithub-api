@@ -124,7 +124,7 @@ onMounted(() => {
 
     <footer class="flex justify-center pb-10 pt-2">
       <a
-        href="https://github.com/LiStudioorg/EGithubAPI"
+        href="https://github.com/xgp2012/egithub-api"
         target="_blank"
         rel="noopener noreferrer"
         aria-label="GitHub"

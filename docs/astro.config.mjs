@@ -27,11 +27,11 @@ export default defineConfig({
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/LiStudioorg/EGithubAPI',
+          href: 'https://github.com/xgp2012/egithub-api',
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/LiStudioorg/EGithubAPI/edit/main/docs/',
+        baseUrl: 'https://github.com/xgp2012/egithub-api/edit/main/docs/',
       },
       sidebar: [
         {

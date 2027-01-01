@@ -386,7 +386,7 @@ gh run watch --exit-status     # 跟踪进度
 
 > **版本号约定**：`docker-ghcr.yml` 会剥离输入版本的前导 `v`（`v1.3.0` → 镜像 tag `1.3.0`），同时推送 `{版本,latest}` 两个 tag；只推镜像，不创建 git tag / Release。
 
-> **注意**：本仓库为 fork（`LiStudioorg/EGithubAPI`）。仓库相关引用（`install.sh`、README、workflow 产物地址、文档站、nfpm 元数据）已统一指向本仓库；GHCR 镜像名使用小写 `ghcr.io/listudioorg/egithubapi`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明与 FAQ 中引用的上游 issue 链接保持原样（fork 不继承 issue）。文档站域名 `docs.52013120.xyz` 仍为上游域名，如需自有域名需另行替换。
+> **注意**：本仓库基于上游 fork，当前托管于 `xgp2012/egithub-api`。仓库相关引用（`install.sh`、README、workflow 产物地址、nfpm 元数据）已统一指向本仓库；GHCR 镜像名使用小写 `ghcr.io/xgp2012/egithub-api`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明、上游 issue 链接保持原样。文档站域名 `docs.52013120.xyz` 仍为上游域名，如需自有域名需另行替换。
 
 ---
 

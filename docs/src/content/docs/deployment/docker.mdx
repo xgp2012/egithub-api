@@ -1,4 +1,4 @@
-﻿---
+---
 title: Docker 部署
 description: 使用 Docker 与 Docker Compose 部署 EGithubAPI。
 ---
@@ -11,7 +11,7 @@ docker run -d \
   -p 5000:5000 \
   --restart always \
   -v ./src/config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/egithubapi
+  ghcr.io/xgp2012/egithub-api
 ```
 
 ## Docker Compose

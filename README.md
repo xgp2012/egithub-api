@@ -35,7 +35,7 @@ docker run -d \
   --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  ghcr.io/listudioorg/egithubapi
+  ghcr.io/xgp2012/egithub-api
 ```
 
 验证服务：
@@ -51,7 +51,7 @@ curl http://127.0.0.1:5000/ready
 自动识别 `amd64` / `arm64` 与 `apt`、`dnf`、`apk` 等包管理器：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LiStudioorg/EGithubAPI/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/install.sh | sh
 ```
 
 安装后配置文件位于 `/etc/EGithubAPI/config.toml`，服务自动启动。
@@ -67,7 +67,7 @@ docker pull yourdomain.com/nginx
 wget "https://yourdomain.com/https://github.com/owner/repo/releases/download/v1.0.0/app.tar.gz"
 
 # Git clone 加速
-git clone https://yourdomain.com/https://github.com/LiStudioorg/EGithubAPI.git
+git clone https://yourdomain.com/https://github.com/xgp2012/egithub-api.git
 ```
 
 > **生产环境建议**：绑定自有域名，通过 Caddy / Nginx 反代并开启 HTTPS，不要长期暴露裸 `http://IP:5000`。详见 [文档](https://docs.52013120.xyz/getting-started/quick-start/)。

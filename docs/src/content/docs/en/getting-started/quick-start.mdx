@@ -1,4 +1,4 @@
-﻿---
+---
 title: Quick Start
 description: Run EGithubAPI in minutes with Docker or the install script.
 ---
@@ -13,7 +13,7 @@ docker run -d \
   -p 5000:5000 \
   --restart always \
   -v /path/to/config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/egithubapi
+  ghcr.io/xgp2012/egithub-api
 ```
 
 :::tip
@@ -25,7 +25,7 @@ docker run -d \
 Auto-detects OS and architecture, downloads `.deb`, `.rpm`, or `.apk` from GitHub Releases:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LiStudioorg/EGithubAPI/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/xgp2012/egithub-api/main/install.sh | sh
 ```
 
 The service starts automatically. Config is at `/etc/EGithubAPI/config.toml`.

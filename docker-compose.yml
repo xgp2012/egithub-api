@@ -1,6 +1,6 @@
 services:
   EGithubAPI:
-    image: ghcr.io/listudioorg/egithubapi:latest
+    image: ghcr.io/xgp2012/egithub-api:latest
     container_name: EGithubAPI
     restart: always
     ports:
