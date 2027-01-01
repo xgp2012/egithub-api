@@ -238,6 +238,22 @@ func adminAuthRequired() gin.HandlerFunc {
 			return
 		}
 
+		// 凭据轮换后旧会话立即失效。
+		// 覆盖「直接编辑 config.toml 的 password 后点重载」「环境变量 ADMIN_PASSWORD
+		// 变更」等不经过 AdminChangePassword 的路径——否则密码泄露后轮换，
+		// 攻击者已持有的会话仍可继续使用。
+		if fp := credentialFingerprint(AdminCredential{
+			Password:     cfg.Admin.Password,
+			PasswordHash: cfg.Admin.PasswordHash,
+		}); sess.CredentialHash != fp {
+			DefaultSessionStore.Delete(sess.ID)
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
+				"error": "凭据已变更，请重新登录",
+				"code":  "CREDENTIAL_CHANGED",
+			})
+			return
+		}
+
 		// 写请求：CSRF Token 必须与会话内令牌一致，且 Origin 同源
 		if c.Request.Method != http.MethodGet && c.Request.Method != http.MethodHead && c.Request.Method != http.MethodOptions {
 			if !sameOrigin(c) {
@@ -314,7 +330,14 @@ func AdminLogin(c *gin.Context) {
 	}
 
 	adminLoginThrottle.success(ip)
-	sess, err := DefaultSessionStore.Create(cfg.Admin.Username, ip, c.GetHeader("User-Agent"), req.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays)
+	fingerprint := credentialFingerprint(AdminCredential{
+		Password:     cfg.Admin.Password,
+		PasswordHash: cfg.Admin.PasswordHash,
+	})
+	sess, err := DefaultSessionStore.Create(
+		cfg.Admin.Username, fingerprint, ip, c.GetHeader("User-Agent"),
+		req.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays,
+	)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "创建会话失败"})
 		return
@@ -399,13 +422,38 @@ func AdminChangePassword(c *gin.Context) {
 		return
 	}
 
-	// 除当前会话外，该用户其它会话全部失效
+	// 除当前会话外，该用户其它会话全部失效。
+	//
+	// 注意：必须先按新凭据指纹创建新会话，再删除旧会话（G12）。
+	// 旧实现先 DeleteByUsername 再 Create，若 Create 失败会走到「返回 ok 但无新
+	// Cookie」的分支，用户被登出却收到成功响应。
 	sess := currentAdminSession(c)
-	DefaultSessionStore.DeleteByUsername(cfg.Admin.Username)
+	// 从「保存后」的配置快照取指纹，而不是用本地 hash 变量。
+	// Save 内部可能对密码再做一次哈希（Password 非空时），若此处用本地 hash，
+	// 指纹会与实际生效的凭据不一致，导致刚签发的新会话立即被判失效。
+	savedCfg := config.GetConfig()
+	newFingerprint := credentialFingerprint(AdminCredential{
+		Password:     savedCfg.Admin.Password,
+		PasswordHash: savedCfg.Admin.PasswordHash,
+	})
+
 	if sess != nil {
-		// 当前会话在 DeleteByUsername 中被删除，需重新签发
-		newSess, cerr := DefaultSessionStore.Create(cfg.Admin.Username, c.ClientIP(), c.GetHeader("User-Agent"), sess.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays)
-		if cerr == nil {
+		// 先签发新会话，成功后再清理旧会话，避免中途失败把用户登出
+		newSess, cerr := DefaultSessionStore.Create(
+			cfg.Admin.Username, newFingerprint, c.ClientIP(), c.GetHeader("User-Agent"),
+			sess.Remember, cfg.Admin.SessionHours, cfg.Admin.RememberDays,
+		)
+		if cerr != nil {
+			// 新会话创建失败：保留旧会话可继续使用，明确返回错误
+			c.JSON(http.StatusInternalServerError, gin.H{
+				"error": "密码已保存，但重建会话失败，请重新登录: " + cerr.Error(),
+				"code":  "SESSION_REBUILD_FAILED",
+			})
+			return
+		}
+		// 清掉该用户的其它会话，但保留刚签发的新会话
+		DefaultSessionStore.DeleteByUsernameExcept(cfg.Admin.Username, newSess.ID)
+		{
 			maxAge := int(time.Until(newSess.ExpiresAt).Seconds())
 			setAdminCookies(c, newSess.ID, newSess.CSRFToken, maxAge)
 			c.JSON(http.StatusOK, gin.H{
@@ -419,6 +467,8 @@ func AdminChangePassword(c *gin.Context) {
 		}
 	}
 
+	// 无当前会话（理论上不应发生）：仍清理该用户其它会话
+	DefaultSessionStore.DeleteByUsername(cfg.Admin.Username)
 	c.JSON(http.StatusOK, gin.H{"ok": true, "warnings": warnings, "envOverride": strings.TrimSpace(os.Getenv("ADMIN_PASSWORD")) != ""})
 }
 

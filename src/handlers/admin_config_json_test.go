@@ -12,8 +12,15 @@ import (
 // 前端读取的 camelCase 键，而不是 Go 字段名。缺少 json 标签时前端会在
 // undefined.trim() 处崩溃。
 func TestBuildConfigViewJSONUsesCamelCaseKeys(t *testing.T) {
-	// 通过既有辅助函数设置 CONFIG_PATH 并加载临时配置
-	newAdminTestRouter(t, "")
+	// 必须提供至少一个 Registry：修复 Y5 后 registries 不再与默认值合并，
+	// 空配置会得到空 map，从而看不到 upstream/authHost/authType 这三个键。
+	newAdminTestRouter(t, `
+[registries."ghcr.io"]
+upstream = "ghcr.io"
+authHost = "ghcr.io/token"
+authType = "github"
+enabled = true
+`)
 
 	raw, err := json.Marshal(buildConfigView(config.GetConfig()))
 	if err != nil {

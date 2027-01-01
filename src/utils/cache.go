@@ -126,22 +126,45 @@ func GetManifestTTL(reference string) time.Duration {
 	return defaultTTL
 }
 
-// ExtractTTLFromResponse 从响应中智能提取TTL
+const (
+	// tokenTTLDefault 上游未给出 expires_in 时的兜底缓存时长
+	tokenTTLDefault = 30 * time.Minute
+	// tokenTTLMargin 提前过期的安全余量，避免边界时刻用到刚失效的令牌
+	tokenTTLMargin = 5 * time.Minute
+	// tokenTTLMin 最小缓存时长；低于此值不如不缓存
+	tokenTTLMin = 30 * time.Second
+)
+
+// ExtractTTLFromResponse 从 token 响应中提取缓存时长。
+//
+// 规则：ttl = clamp(expires_in - margin, tokenTTLMin, tokenTTLDefault)
+//
+// 历史实现的问题：当 expires_in <= margin（如 60s 或 300s）时，
+// safeTTL <= 0 会被当作「没有 expires_in」而回退到 30 分钟默认值，
+// 于是把很快过期的令牌缓存半小时，后续命中缓存时拿到已过期令牌，
+// 导致 Docker 拉取认证失败直到缓存自然过期。
+//
+// 正确做法是按 expires_in 保守截断，而不是放大到默认值。
 func ExtractTTLFromResponse(responseBody []byte) time.Duration {
 	var tokenResp struct {
 		ExpiresIn int `json:"expires_in"`
 	}
 
-	defaultTTL := 30 * time.Minute
-
-	if json.Unmarshal(responseBody, &tokenResp) == nil && tokenResp.ExpiresIn > 0 {
-		safeTTL := time.Duration(tokenResp.ExpiresIn-300) * time.Second
-		if safeTTL > 5*time.Minute {
-			return safeTTL
-		}
+	if json.Unmarshal(responseBody, &tokenResp) != nil || tokenResp.ExpiresIn <= 0 {
+		return tokenTTLDefault
 	}
 
-	return defaultTTL
+	raw := time.Duration(tokenResp.ExpiresIn) * time.Second
+	ttl := raw - tokenTTLMargin
+
+	// 上游给的时限本身很短：宁可短暂缓存也不能超过其有效期（不能放大到默认值）
+	if ttl < tokenTTLMin {
+		if raw < tokenTTLMin {
+			return raw
+		}
+		return tokenTTLMin
+	}
+	return ttl
 }
 
 func WriteTokenResponse(c *gin.Context, cachedBody string) {

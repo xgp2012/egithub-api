@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"sync"
 	"time"
 )
@@ -16,6 +18,9 @@ const (
 	csrfHeaderName = "X-CSRF-Token"
 	// sessionIdleTTL 会话空闲过期时间：超过该时间无活动即失效
 	sessionIdleTTL = 12 * time.Hour
+	// rememberIdleTTL 「记住我」会话的空闲过期时间。
+	// 必须大于 sessionIdleTTL，否则 rememberDays=7 的承诺被 12h 空闲限制架空。
+	rememberIdleTTL = 7 * 24 * time.Hour
 	// maxSessions 会话数量上限，超出时淘汰最久未活跃的会话
 	maxSessions = 256
 )
@@ -26,11 +31,47 @@ type session struct {
 	Username  string
 	CSRFToken string
 	Remember  bool
+	// CredentialHash 创建会话时的管理员凭据指纹（密码哈希的 SHA-256）。
+	// 用于在密码被外部修改（改 config.toml 后重载、环境变量变更）时
+	// 使旧会话立即失效，而不只依赖显式的 DeleteByUsername。
+	CredentialHash string
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	LastSeen  time.Time
 	IP        string
 	UserAgent string
+}
+
+// idleTTL 返回该会话适用的空闲过期时长。
+func (s *session) idleTTL() time.Duration {
+	if s.Remember {
+		return rememberIdleTTL
+	}
+	return sessionIdleTTL
+}
+
+// credentialFingerprint 计算管理员凭据指纹。
+//
+// 取密码哈希/明文密码的 SHA-256，而非直接存哈希本身，避免把可做离线爆破的
+// bcrypt 串复制到会话对象与内存快照里。指纹变化即代表凭据已轮换。
+func credentialFingerprint(cfg AdminCredential) string {
+	secret := cfg.PasswordHash
+	if secret == "" {
+		secret = cfg.Password
+	}
+	if secret == "" {
+		// 未设置密码时用固定标记，保证仍可比较
+		return "none"
+	}
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:])
+}
+
+// AdminCredential 是凭据指纹计算所需的最小字段集，
+// 由调用方从配置快照填充，避免本文件直接依赖 config 包。
+type AdminCredential struct {
+	Password     string
+	PasswordHash string
 }
 
 // SessionStore 内存会话存储（进程重启后全部失效）。
@@ -60,7 +101,8 @@ func init() {
 }
 
 // Create 创建新会话；remember=true 时使用 rememberDays 有效期，否则使用 sessionHours。
-func (s *SessionStore) Create(username, ip, userAgent string, remember bool, sessionHours, rememberDays int) (*session, error) {
+// credentialHash 用于绑定创建时的管理员凭据，凭据变更后旧会话自动失效。
+func (s *SessionStore) Create(username, credentialHash, ip, userAgent string, remember bool, sessionHours, rememberDays int) (*session, error) {
 	id, err := randomToken(32)
 	if err != nil {
 		return nil, err
@@ -76,15 +118,16 @@ func (s *SessionStore) Create(username, ip, userAgent string, remember bool, ses
 		ttl = time.Duration(rememberDays) * 24 * time.Hour
 	}
 	sess := &session{
-		ID:        id,
-		Username:  username,
-		CSRFToken: csrf,
-		Remember:  remember,
-		CreatedAt: now,
-		ExpiresAt: now.Add(ttl),
-		LastSeen:  now,
-		IP:        ip,
-		UserAgent: userAgent,
+		ID:             id,
+		Username:       username,
+		CSRFToken:      csrf,
+		Remember:       remember,
+		CredentialHash: credentialHash,
+		CreatedAt:      now,
+		ExpiresAt:      now.Add(ttl),
+		LastSeen:       now,
+		IP:             ip,
+		UserAgent:      userAgent,
 	}
 
 	s.mu.Lock()
@@ -108,6 +151,9 @@ func (s *SessionStore) Create(username, ip, userAgent string, remember bool, ses
 }
 
 // Get 查找有效会话；过期则删除并返回 nil。
+//
+// 空闲超时按会话类型区分：普通会话 12 小时，勾选「记住我」的会话放宽到
+// rememberIdleTTL，避免 rememberDays=7 被 12h 空闲限制架空。
 func (s *SessionStore) Get(id string) *session {
 	if id == "" {
 		return nil
@@ -119,7 +165,7 @@ func (s *SessionStore) Get(id string) *session {
 	if !ok {
 		return nil
 	}
-	if now.After(sess.ExpiresAt) || now.Sub(sess.LastSeen) > sessionIdleTTL {
+	if now.After(sess.ExpiresAt) || now.Sub(sess.LastSeen) > sess.idleTTL() {
 		delete(s.sessions, id)
 		return nil
 	}
@@ -136,11 +182,19 @@ func (s *SessionStore) Delete(id string) {
 
 // DeleteByUsername 删除某用户的全部会话（改密/禁用后强制下线），返回删除数量。
 func (s *SessionStore) DeleteByUsername(username string) int {
+	return s.DeleteByUsernameExcept(username, "")
+}
+
+// DeleteByUsernameExcept 删除某用户的会话，但保留 keepID 指定的会话。
+//
+// 改密场景需要「保留刚签发的新会话、清掉其它旧会话」，
+// 而新会话的 Username 与旧会话相同，因此必须按 ID 排除。
+func (s *SessionStore) DeleteByUsernameExcept(username, keepID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0
 	for id, sess := range s.sessions {
-		if sess.Username == username {
+		if sess.Username == username && id != keepID {
 			delete(s.sessions, id)
 			n++
 		}
@@ -167,7 +221,7 @@ func (s *SessionStore) Count() int {
 
 func (s *SessionStore) cleanupLocked(now time.Time) {
 	for id, sess := range s.sessions {
-		if now.After(sess.ExpiresAt) || now.Sub(sess.LastSeen) > sessionIdleTTL {
+		if now.After(sess.ExpiresAt) || now.Sub(sess.LastSeen) > sess.idleTTL() {
 			delete(s.sessions, id)
 		}
 	}

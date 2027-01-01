@@ -17,6 +17,13 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 func decodeTOML(cfg *AppConfig, data []byte) ([]string, error) {
 	data = bytes.TrimPrefix(data, utf8BOM)
 	probe := DefaultConfig()
+
+	// Registries 是 map，go-toml 解码时会与默认值合并而非替换：
+	// 默认的 ghcr.io/gcr.io/quay.io/registry.k8s.io 会被保留，导致管理员在
+	// 后台删除默认项后，重载/重启时它们又「复活」，代理范围被意外扩大。
+	// 清空后再解码，让配置文件完全决定该 map 的内容。
+	probe.Registries = nil
+
 	if err := toml.NewDecoder(bytes.NewReader(data)).DisallowUnknownFields().Decode(probe); err != nil {
 		var strictErr *toml.StrictMissingError
 		if !errors.As(err, &strictErr) {
@@ -26,12 +33,19 @@ func decodeTOML(cfg *AppConfig, data []byte) ([]string, error) {
 		for i := range strictErr.Errors {
 			warnings = append(warnings, "配置文件包含未识别的配置项，已忽略: "+strictErr.Errors[i].String())
 		}
+		cfg.Registries = nil
 		if err := toml.Unmarshal(data, cfg); err != nil {
 			return warnings, err
+		}
+		if cfg.Registries == nil {
+			cfg.Registries = map[string]RegistryMapping{}
 		}
 		return warnings, nil
 	}
 
+	if probe.Registries == nil {
+		probe.Registries = map[string]RegistryMapping{}
+	}
 	*cfg = *probe
 	return nil, nil
 }

@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -340,8 +339,9 @@ func ProxyDockerAuthGin(c *gin.Context) {
 func proxyDockerAuthWithCache(c *gin.Context) {
 	cacheKey := utils.BuildTokenCacheKey(c.Request.URL.RawQuery)
 
-	if cachedToken := utils.GlobalCache.GetToken(cacheKey); cachedToken != "" {
-		utils.WriteTokenResponse(c, cachedToken)
+	// 命中缓存：回放原始响应体（写入时已保证是未压缩 JSON）
+	if cached := utils.GlobalCache.Get(cacheKey); cached != nil {
+		utils.WriteTokenResponse(c, string(cached.Data))
 		return
 	}
 
@@ -351,14 +351,30 @@ func proxyDockerAuthWithCache(c *gin.Context) {
 	}
 	c.Writer = recorder
 
+	// 用 defer 保证无论正常返回还是 panic，c.Writer 都会还原。
+	// 否则 panic 后外层 recovery 写出的 JSON 只会进入 recorder 缓冲，
+	// 底层 writer 从未收到数据，客户端得到空响应。
+	restored := false
+	defer func() {
+		if !restored {
+			c.Writer = recorder.ResponseWriter
+		}
+	}()
+
 	proxyDockerAuthOriginal(c)
 
-	if recorder.statusCode == 200 && len(recorder.body) > 0 {
+	c.Writer = recorder.ResponseWriter
+	restored = true
+
+	// 只缓存可安全回放的明文 JSON。
+	// proxyDockerAuthOriginal 已被要求向上游请求未压缩响应（见其实现），
+	// 因此 recorder.body 是明文；若仍检测到压缩编码则跳过缓存，避免命中时
+	// 因缺少 Content-Encoding 而返回不可解析内容。
+	if recorder.statusCode == 200 && len(recorder.body) > 0 && !recorder.compressed {
 		ttl := utils.ExtractTTLFromResponse(recorder.body)
 		utils.GlobalCache.SetToken(cacheKey, string(recorder.body), ttl)
 	}
 
-	c.Writer = recorder.ResponseWriter
 	c.Data(recorder.statusCode, "application/json", recorder.body)
 }
 
@@ -367,6 +383,8 @@ type ResponseRecorder struct {
 	gin.ResponseWriter
 	statusCode int
 	body       []byte
+	// compressed 标记上游返回了压缩内容；此类响应不写入缓存
+	compressed bool
 }
 
 func (r *ResponseRecorder) WriteHeader(code int) {
@@ -378,6 +396,42 @@ func (r *ResponseRecorder) Write(data []byte) (int, error) {
 	return len(data), nil
 }
 
+// hopByHopHeaders 是 RFC 7230 规定的逐跳头，不应被代理转发。
+var hopByHopHeaders = map[string]bool{
+	"connection":          true,
+	"keep-alive":          true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+	"proxy-connection":    true,
+}
+
+// isHopByHopHeader 判断是否为逐跳头（大小写不敏感）。
+func isHopByHopHeader(key string) bool {
+	return hopByHopHeaders[strings.ToLower(key)]
+}
+
+// removeHopByHopHeaders 从 header 中移除逐跳头，
+// 以及 Connection 头中列出的自定义头（RFC 7230 §6.1）。
+func removeHopByHopHeaders(h http.Header) {
+	// 先处理 Connection 列出的自定义头
+	for _, v := range h.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for key := range h {
+		if isHopByHopHeader(key) {
+			h.Del(key)
+		}
+	}
+}
+
 func proxyDockerAuthOriginal(c *gin.Context) {
 	authURL := buildDockerAuthURL(c)
 
@@ -387,7 +441,7 @@ func proxyDockerAuthOriginal(c *gin.Context) {
 	}
 
 	req, err := http.NewRequestWithContext(
-		context.Background(),
+		c.Request.Context(),
 		c.Request.Method,
 		authURL,
 		c.Request.Body,
@@ -398,6 +452,15 @@ func proxyDockerAuthOriginal(c *gin.Context) {
 	}
 
 	for key, values := range c.Request.Header {
+		// 不转发 Accept-Encoding：否则上游可能返回 gzip，
+		// 缓存到的是压缩字节，命中时缺少 Content-Encoding 会返回不可解析内容。
+		// 让 Go Transport 以明文向本服务返回，缓存与回放才安全。
+		if strings.EqualFold(key, "Accept-Encoding") {
+			continue
+		}
+		if isHopByHopHeader(key) {
+			continue
+		}
 		for _, value := range values {
 			req.Header.Add(key, value)
 		}
