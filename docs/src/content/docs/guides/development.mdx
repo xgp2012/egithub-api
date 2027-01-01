@@ -14,7 +14,7 @@ EGithubAPI/
 ├── docs/          # Astro Starlight 文档站（中英双语）
 ├── packaging/     # nfpm 打包配置 + systemd/OpenRC/logrotate
 ├── Dockerfile     # 三阶段多架构构建
-└── .github/workflows/  # release.yml / docker-ghcr.yml / docs.yml
+└── .github/workflows/  # release.yml（唯一发布工作流：Release + GHCR 镜像）
 ```
 
 ## 增加加速 URL
@@ -112,10 +112,18 @@ cd docs && npm ci && npm run build
 CI（手动触发）：
 
 ```bash
-gh workflow run "ghcr镜像构建" --repo xgp2012/egithub-api -f version=v1.0.0
-gh workflow run "发布二进制文件" --repo xgp2012/egithub-api -f version=v1.0.0
+gh workflow run "发布" --repo xgp2012/egithub-api -f version=v1.0.0
+gh run watch --repo xgp2012/egithub-api --exit-status
 ```
 
-- `.github/workflows/docker-ghcr.yml`：buildx 多架构推送 `ghcr.io/xgp2012/egithub-api:{版本,latest}`（版本去掉前导 `v`）
-- `.github/workflows/release.yml`：交叉编译 amd64/arm64、UPX、nfpm 生成 deb/rpm/apk 与 tar.gz，发布 GitHub Release
-- `.github/workflows/docs.yml`：`docs/src/**` 变更或手动触发，部署文档站到 GitHub Pages
+仓库只保留一个发布工作流 `.github/workflows/release.yml`，一次运行同时产出 GitHub Release 与 GHCR 镜像：
+
+1. `prepare`：统一计算版本、镜像 tag（去掉前导 `v`）与变更日志
+2. `frontend`：前端只构建一次，产物经 artifact 下发给两个架构
+3. `binaries`：amd64/arm64 矩阵并行 —— Go 编译、UPX、tar.gz、nfpm 生成 deb/rpm/apk
+4. `image`：用 `Dockerfile` 的 `runtime-prebuilt` 阶段复用已编译二进制，buildx 推送 `ghcr.io/xgp2012/egithub-api:{版本,latest}`（多架构）
+5. `release`：聚合全部资产并创建/更新 GitHub Release
+
+:::note
+原 `docker-ghcr.yml`（镜像）与 `docs.yml`（文档站 GitHub Pages）已合并/移除。镜像构建并入 `release` 流水线以避免前端重复构建；文档站改为本地 `cd docs && npm ci && npm run build` 后自行托管发布。
+:::

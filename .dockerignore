@@ -1,0 +1,33 @@
+# 构建上下文排除项：仓库根目录含 web/node_modules、docs/node_modules 等大目录，
+# 不排除会把 400MB+ 发送给 BuildKit 导致每个 Docker 构建极慢。
+# 仅保留 Dockerfile 实际需要的：web/ 源码与 lockfile、src/ 源码与 lockfile。
+
+.git
+.github
+.dockerignore
+DEVELOPMENT.md
+README.md
+LICENSE
+install.sh
+docker-compose.yml
+packaging
+
+# 旧构建产物（Dockerfile 会从 frontend 阶段拷贝新产物）
+src/dist
+
+# 依赖与缓存
+web/node_modules
+web/.nuxt
+web/.output
+web/.data
+web/.tmp
+web/dist
+docs
+data
+src/data
+
+# 其他
+*.log
+*.bak
+*.exe
+build

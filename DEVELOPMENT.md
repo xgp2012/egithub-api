@@ -85,13 +85,13 @@ EGithubAPI/
 │       ├── components/         # AppShell、PageHero、NodeSwitcher、SponsorsSection、AdminLayout、AdminContentManager
 │       └── pages/              # index.vue（GitHub 加速）、images.vue（离线镜像）、search.vue（搜索）、links.vue（友情链接）
 │           └── admin/          # admin.vue（父级布局）、login、force-password、index（仪表盘）、config、registries、friends、sponsors、cache
-├── docs/                       # Astro Starlight 文档站（部署 GitHub Pages）
+├── docs/                       # Astro Starlight 文档站（本地构建，产物 docs/dist）
 │   └── src/content/docs/       # 中文为根，en/ 为英文镜像
 ├── packaging/                  # nfpm 打包配置 + systemd/OpenRC service + logrotate
 ├── install.sh                  # 一键安装脚本（识别包管理器下载 Release 资产）
 ├── Dockerfile                  # 三阶段构建（前端 → Go → alpine 运行时）
 ├── docker-compose.yml          # 部署编排（挂载 config.toml 与 data/ 数据目录）
-└── .github/workflows/          # release.yml / docker-ghcr.yml / docs.yml
+└── .github/workflows/          # release.yml（唯一发布工作流：Release + GHCR 镜像）
 ```
 
 ---
@@ -471,22 +471,36 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ### 9.3 CI/CD（.github/workflows）
 
+仓库只保留**一个**发布工作流 `release.yml`，一次运行同时产出 GitHub Release 与 GHCR 多架构镜像，避免前端被多个流水线重复构建。
+
 | Workflow（显示名） | 文件 | 触发 | 流程 |
 |---|---|---|---|
-| 发布二进制文件 | `release.yml` | 手动（输入版本） | 构建前端 → Go 交叉编译 amd64/arm64 → UPX → nfpm 打 6 个系统包 → tar.gz → 生成 changelog → GitHub Release |
-| ghcr镜像构建 | `docker-ghcr.yml` | 手动（输入版本） | buildx 多架构推送 `ghcr.io/{repo 小写}:{版本,latest}` |
-| Docs 文档发布 | `docs.yml` | push main（`docs/src/**` 变更）或手动 | Astro 构建 → GitHub Pages 部署 |
+| 发布 | `release.yml` | 手动（输入版本） | prepare（版本/镜像名/changelog）→ frontend（前端只构建一次）→ binaries（amd64/arm64 并行：Go 编译 + UPX + tar.gz + nfpm deb/rpm/apk）→ image（复用二进制推 GHCR 多架构）→ release（聚合资产发 GitHub Release） |
+
+**构建时间优化点**：
+
+1. **前端只构建一次**：`frontend` job 产出 `src/dist` 并通过 artifact 下发给两个架构，避免在 arm64 的 QEMU 模拟环境里再跑一遍 `npm ci && nuxt build`。
+2. **架构并行**：`binaries` 用 matrix 并行编译 amd64/arm64，墙钟时间约等于单架构。
+3. **镜像复用二进制**：`image` job 通过 Dockerfile 的 `target: runtime-prebuilt` + `--build-context binaries=./docker-context` 直接打包已编译二进制，完全不进入 `frontend`/`builder` 阶段。
+4. **缓存**：`setup-node` 缓存 npm、`setup-go` 缓存 go.sum 模块、`docker/build-push-action` 使用 `cache-from/to: type=gha` 复用层缓存。
+5. **nfpm 用预编译包**：从 Release 下载 `nfpm_<ver>_Linux_x86_64.tar.gz` 解压，替代 `go install` 现编，省数十秒。
+6. **`.dockerignore`**：排除 `web/node_modules`（约 230MB）、`docs`、`.git` 等，构建上下文从 400MB+ 降到极小，显著缩短 `load build context` 时间。
+7. **并发控制**：`concurrency` 按版本号分组并 `cancel-in-progress`，重复触发不会堆积 runner。
+
+> **Dockerfile 双通道**：默认最终阶段 `runtime` 从源码构建（`docker build -t x .` 即可本地用）；CI 使用 `runtime-prebuilt` 复用预编译二进制。两个运行时阶段都带 `HEALTHCHECK`（busybox `wget` 探测 `/ready`）。
 
 手动触发示例：
 
 ```bash
-gh workflow run "ghcr镜像构建" --repo xgp2012/egithub-api -f version=v1.0.0
+gh workflow run "发布" --repo xgp2012/egithub-api -f version=v1.0.0
 gh run watch --repo xgp2012/egithub-api --exit-status   # 跟踪进度
 ```
 
-> **版本号约定**：`docker-ghcr.yml` 会剥离输入版本的前导 `v`（`v1.0.0` → 镜像 tag `1.0.0`），同时推送 `{版本,latest}` 两个 tag；只推镜像，不创建 git tag / Release。`release.yml` 用输入版本作为 Release tag 与资产文件名，不自动创建 git tag。
+> **版本号约定**：输入 `v1.0.0` 时，Release tag 与资产名前缀用 `v1.0.0`；镜像 tag 会剥离前导 `v` 得到 `1.0.0`，并同时推送 `1.0.0` 与 `latest`。工作流不会自动创建 git tag。
 >
-> **仓库归属**：本仓库基于上游 fork，当前托管于 `xgp2012/egithub-api`；`install.sh`、README、nfpm homepage、`src/main.go` 启动文案、`web/app/components/AppShell.vue` 页脚等仓库地址均已指向该仓库，GHCR 镜像名使用小写 `ghcr.io/xgp2012/egithub-api`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明、上游 issue 链接保持原样；文档站 `site` 仍为上游域名 `docs.52013120.xyz`，如需自有域名需另行替换。
+> **仓库归属**：本仓库基于上游 fork，当前托管于 `xgp2012/egithub-api`；`install.sh`、README、nfpm homepage、`src/main.go` 启动文案、`web/app/components/AppShell.vue` 页脚等仓库地址均已指向该仓库，GHCR 镜像名在 `prepare` job 中由 `github.repository` 转小写得到 `ghcr.io/xgp2012/egithub-api`。LICENSE 版权声明、上游 issue 链接保持原样；文档站 `site` 仍为上游域名 `docs.52013120.xyz`，如需自有域名需另行替换。
+>
+> **文档站发布**：原 `docs.yml` 已移除。需要发布文档时本地执行 `cd docs && npm ci && npm run build`，或将构建产物部署到自有托管；GitHub Pages 的自动部署不再由本仓库工作流承担。
 
 ---
 

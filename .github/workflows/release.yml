@@ -1,183 +1,320 @@
-name: 发布二进制文件
+name: 发布
+
+# 一次运行同时产出：
+#   - GitHub Release（tar.gz + deb/rpm/apk 安装包）
+#   - GHCR 多架构镜像（linux/amd64、linux/arm64）
+#
+# 构建时间优化点：
+#   1. 前端只构建一次（frontend job），两个架构复用同一份 src/dist 产物
+#   2. amd64 / arm64 二进制与系统包并行编译（binaries matrix）
+#   3. 镜像直接复用已编译二进制（Dockerfile target=runtime-prebuilt），
+#      不再在 QEMU 模拟环境下跑 npm ci / nuxt build
+#   4. npm、Go 模块、Docker 层全部启用缓存
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号 (例如: v1.0.0)'
+        description: '版本号 (例如: v1.0.0)；用作 Release tag，镜像 tag 会去掉前导 v'
         required: true
         default: 'v1.0.0'
 
+# 同一版本重复触发时取消旧运行，避免重复占用 runner
+concurrency:
+  group: release-${{ github.event.inputs.version }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  GO_VERSION: '1.26'
+  # nfpm 工具本身下载预编译包使用，与软件包版本无关
+  NFPM_TOOL_VERSION: 'v2.46.3'
+
 jobs:
-  build-and-release:
+  # ---------- 0. 预处理：统一计算版本、镜像名与变更日志 ----------
+  prepare:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      
+    outputs:
+      version: ${{ steps.vars.outputs.version }}
+      image_version: ${{ steps.vars.outputs.image_version }}
+      repo_lower: ${{ steps.vars.outputs.repo_lower }}
+      changelog: ${{ steps.changelog.outputs.changelog }}
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          
-      - name: 设置Go环境
-        uses: actions/setup-go@v6
-        with:
-          go-version-file: "src/go.mod"
-          cache-dependency-path: "src/go.sum"
 
-      - name: 设置 Node.js
-        uses: actions/setup-node@v6
-        with:
-          node-version-file: web/package.json
-          cache-dependency-path: web/package-lock.json
+      - name: 计算版本与镜像名
+        id: vars
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_VERSION#v}"
+          echo "version=${INPUT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "image_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "repo_lower=$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "版本: ${INPUT_VERSION}，镜像 tag: ${VERSION}"
 
-      - name: 构建前端
-        run: |
-          cd web
-          npm ci
-          npm run build
-          
-      - name: 获取版本号
-        id: version
-        run: |
-          VERSION=${{ github.event.inputs.version }}
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
-          echo "版本号: $VERSION"
-          
       - name: 生成变更日志
         id: changelog
         run: |
-          # 获取上一个标签
           PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
-          
           if [ -n "$PREV_TAG" ]; then
-            echo "changelog<<EOF" >> $GITHUB_OUTPUT
-            echo "## 更新内容" >> $GITHUB_OUTPUT
-            echo "" >> $GITHUB_OUTPUT
-            git log --pretty=format:"- %s" $PREV_TAG..HEAD >> $GITHUB_OUTPUT
-            echo "" >> $GITHUB_OUTPUT
-            echo "EOF" >> $GITHUB_OUTPUT
+            {
+              echo "changelog<<EOF"
+              echo "## 更新内容"
+              echo ""
+              git log --pretty=format:"- %s" "${PREV_TAG}..HEAD"
+              echo ""
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
           else
-            echo "changelog=## 首次发布" >> $GITHUB_OUTPUT
+            echo "changelog=## 首次发布" >> "$GITHUB_OUTPUT"
           fi
-          
-      - name: 创建构建目录
-        run: |
-          mkdir -p build/EGithubAPI
-          
+
+  # ---------- 1. 前端：只构建一次，产物给所有架构复用 ----------
+  frontend:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/package.json
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: 安装依赖
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: 构建前端（nuxt generate → src/dist）
+        working-directory: web
+        run: npm run build
+
+      - name: 上传前端产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: src/dist
+          retention-days: 3
+          # 产物（js/css）已压缩过，跳过二次压缩以节省时间
+          compression-level: 0
+
+  # ---------- 2. 二进制 + 系统安装包：amd64/arm64 并行 ----------
+  binaries:
+    # 同时依赖 prepare（取版本号）与 frontend（取前端产物）
+    needs: [prepare, frontend]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: src/go.sum
+
+      - name: 下载前端产物
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: src/dist
+
       - name: 安装 UPX
         uses: crazy-max/ghaction-upx@v4
         with:
+          version: latest
           install-only: true
 
+      - name: 编译 ${{ matrix.arch }} 二进制
+        working-directory: src
+        env:
+          GOOS: linux
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          go build -ldflags="-s -w -X main.Version=${VERSION}" -trimpath \
+            -o "../build/EGithubAPI-linux-${GOARCH}" .
+          # UPX 对体积敏感、失败不影响产物可用性
+          upx -9 --best "../build/EGithubAPI-linux-${GOARCH}" || echo "UPX 压缩失败，使用未压缩二进制"
+
+      - name: 生成 tar.gz
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "build/tar-${ARCH}/EGithubAPI"
+          cp "build/EGithubAPI-linux-${ARCH}" "build/tar-${ARCH}/EGithubAPI/EGithubAPI"
+          cp src/config.toml "build/tar-${ARCH}/EGithubAPI/"
+          tar -czf "build/EGithubAPI-linux-${ARCH}.tar.gz" -C "build/tar-${ARCH}" EGithubAPI
+
+      # 用预编译二进制安装 nfpm，比 go install 编译整个工具快很多
       - name: 安装 nFPM
-        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.46.3
-
-      - name: 编译二进制文件
+        env:
+          NFPM_TOOL_VERSION: ${{ env.NFPM_TOOL_VERSION }}
         run: |
-          cd src
-          VERSION=${{ steps.version.outputs.version }}
-          
-          # Linux AMD64
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.Version=${VERSION}" -o ../build/EGithubAPI/EGithubAPI-linux-amd64 .
-          
-          # Linux ARM64
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.Version=${VERSION}" -o ../build/EGithubAPI/EGithubAPI-linux-arm64 .
-          
-          # 压缩二进制文件
-          upx -9 ../build/EGithubAPI/EGithubAPI-linux-amd64
-          upx -9 ../build/EGithubAPI/EGithubAPI-linux-arm64
-          
-      - name: 准备压缩包文件
+          set -euo pipefail
+          TOOL_VERSION="${NFPM_TOOL_VERSION#v}"
+          curl -sSfL \
+            "https://github.com/goreleaser/nfpm/releases/download/${NFPM_TOOL_VERSION}/nfpm_${TOOL_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar -xz -C /usr/local/bin nfpm
+          nfpm --version
+
+      - name: 生成 deb/rpm/apk
+        env:
+          ARCH: ${{ matrix.arch }}
+          NFPM_ARCH: ${{ matrix.arch }}
+          PKG_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          # 复制配置文件
-          cp src/config.toml build/EGithubAPI/
-          
-      - name: 创建压缩包
+          set -euo pipefail
+          mkdir -p build/package-root build/packages
+          cp "build/EGithubAPI-linux-${ARCH}" build/package-root/EGithubAPI
+          chmod 0755 build/package-root/EGithubAPI
+
+          export NFPM_VERSION="${PKG_VERSION#v}"
+          for packager in deb rpm apk; do
+            config="packaging/nfpm.deb-rpm.yaml"
+            [ "${packager}" = "apk" ] && config="packaging/nfpm.apk.yaml"
+            nfpm package --config "${config}" --packager "${packager}" \
+              --target "build/packages/EGithubAPI-linux-${ARCH}.${packager}"
+          done
+          ls -lh build/packages
+
+      - name: 校验安装包内容
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          cd build
-          
-          # Linux AMD64 包
-          mkdir -p linux-amd64/EGithubAPI
-          cp EGithubAPI/EGithubAPI-linux-amd64 linux-amd64/EGithubAPI/EGithubAPI
-          cp EGithubAPI/config.toml linux-amd64/EGithubAPI/
-          tar -czf EGithubAPI-linux-amd64.tar.gz -C linux-amd64 EGithubAPI
-          
-          # Linux ARM64 包
-          mkdir -p linux-arm64/EGithubAPI
-          cp EGithubAPI/EGithubAPI-linux-arm64 linux-arm64/EGithubAPI/EGithubAPI
-          cp EGithubAPI/config.toml linux-arm64/EGithubAPI/
-          tar -czf EGithubAPI-linux-arm64.tar.gz -C linux-arm64 EGithubAPI
-          
-          # 列出生成的文件
-          ls -la *.tar.gz
+          set -euo pipefail
+          dpkg-deb -c "build/packages/EGithubAPI-linux-${ARCH}.deb" > /dev/null
+          rpm -qpl "build/packages/EGithubAPI-linux-${ARCH}.rpm" > /dev/null
+          tar -tf "build/packages/EGithubAPI-linux-${ARCH}.apk" > /dev/null
+          echo "安装包校验通过"
 
-      - name: 创建Linux发行版安装包
+      - name: 上传二进制与安装包
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            build/EGithubAPI-linux-${{ matrix.arch }}
+            build/EGithubAPI-linux-${{ matrix.arch }}.tar.gz
+            build/packages/EGithubAPI-linux-${{ matrix.arch }}.*
+          retention-days: 3
+          compression-level: 0
+
+  # ---------- 3. 多架构镜像：复用已编译二进制，跳过前端构建 ----------
+  image:
+    needs: [prepare, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 下载各架构产物
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: build
+
+      - name: 整理 Docker 构建上下文
         run: |
-          mkdir -p build/packages
-          VERSION="${{ steps.version.outputs.version }}"
-          NFPM_VERSION="${VERSION#v}"
+          set -euo pipefail
+          mkdir -p docker-context
+          for arch in amd64 arm64; do
+            src="build/dist-${arch}/EGithubAPI-linux-${arch}"
+            [ -f "${src}" ] || { echo "缺少 ${src}"; exit 1; }
+            cp "${src}" "docker-context/EGithubAPI-${arch}"
+            chmod 0755 "docker-context/EGithubAPI-${arch}"
+          done
+          ls -lh docker-context
 
-          package() {
-            pkg_arch="$1"
-            nfpm_arch="$2"
-            packager="$3"
-            config="$4"
-            target="build/packages/EGithubAPI-linux-${pkg_arch}.${packager}"
-            temp_dir="build/packages/${pkg_arch}-${packager}"
-            binary="./build/EGithubAPI/EGithubAPI-linux-${pkg_arch}"
+      - uses: docker/setup-buildx-action@v4
 
-            rm -rf "${temp_dir}"
-            mkdir -p "${temp_dir}"
-            rm -rf build/package-root
-            mkdir -p build/package-root
-            cp "${binary}" build/package-root/EGithubAPI
-            NFPM_ARCH="${nfpm_arch}" NFPM_VERSION="${NFPM_VERSION}" nfpm package --config "${config}" --packager "${packager}" --target "${temp_dir}/"
-            mv "${temp_dir}"/*.${packager} "${target}"
-            rm -rf "${temp_dir}"
-            rm -rf build/package-root
-          }
+      - name: 登录 GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-          # AMD64 包
-          package amd64 amd64 deb packaging/nfpm.deb-rpm.yaml
-          package amd64 amd64 rpm packaging/nfpm.deb-rpm.yaml
-          package amd64 amd64 apk packaging/nfpm.apk.yaml
+      - name: 构建并推送多架构镜像
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          # 复用上面 job 编译好的二进制，命中此阶段可完全跳过 npm/Go 构建
+          target: runtime-prebuilt
+          build-contexts: |
+            binaries=./docker-context
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ needs.prepare.outputs.repo_lower }}:${{ needs.prepare.outputs.image_version }}
+            ghcr.io/${{ needs.prepare.outputs.repo_lower }}:latest
+          build-args: |
+            VERSION=${{ needs.prepare.outputs.version }}
+          # GitHub Actions 缓存后端，跨运行复用构建缓存
+          cache-from: type=gha,scope=image
+          cache-to: type=gha,mode=max,scope=image
+          provenance: false
 
-          # ARM64 包
-          package arm64 arm64 deb packaging/nfpm.deb-rpm.yaml
-          package arm64 arm64 rpm packaging/nfpm.deb-rpm.yaml
-          package arm64 arm64 apk packaging/nfpm.apk.yaml
+  # ---------- 4. 发布 Release ----------
+  release:
+    needs: [prepare, binaries]
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部产物
+        uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
 
-          ls -la build/packages
-
-      - name: 检查安装包内容
+      - name: 整理发布文件
         run: |
-          dpkg-deb -c build/packages/EGithubAPI-linux-amd64.deb
-          rpm -qpl build/packages/EGithubAPI-linux-amd64.rpm
-          tar -tf build/packages/EGithubAPI-linux-amd64.apk
-          
-      - name: 创建或更新Release
+          set -euo pipefail
+          mkdir -p release
+          find dist -maxdepth 1 -type f \
+            \( -name '*.tar.gz' -o -name '*.deb' -o -name '*.rpm' -o -name '*.apk' \) \
+            -exec cp {} release/ \;
+          ls -lh release
+
+      - name: 创建或更新 Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: ${{ steps.version.outputs.version }}
-          name: "EGithubAPI ${{ steps.version.outputs.version }}"
+          tag_name: ${{ needs.prepare.outputs.version }}
+          name: EGithubAPI ${{ needs.prepare.outputs.version }}
           body: |
-            ${{ steps.changelog.outputs.changelog }}
-            
-            
+            ${{ needs.prepare.outputs.changelog }}
+
             ## 下载文件
-            
+
             - **Linux AMD64**: `EGithubAPI-linux-amd64.tar.gz`
             - **Linux ARM64**: `EGithubAPI-linux-arm64.tar.gz`
             - **Debian/Ubuntu**: `.deb`
             - **RHEL/CentOS/Fedora**: `.rpm`
             - **Alpine Linux**: `.apk`
-            
-          files: |
-            build/*.tar.gz
-            build/packages/*
+
+            ## 容器镜像
+
+            ```
+            docker pull ghcr.io/${{ needs.prepare.outputs.repo_lower }}:${{ needs.prepare.outputs.image_version }}
+            ```
+
+            > 同时提供 `latest` 标签，支持 `linux/amd64` 与 `linux/arm64`。
+          files: release/*
           overwrite_files: true
+          fail_on_unmatched_files: true
           draft: false
           prerelease: false
           token: ${{ secrets.GITHUB_TOKEN }}

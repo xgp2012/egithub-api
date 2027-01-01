@@ -14,7 +14,7 @@ EGithubAPI/
 ├── docs/          # Astro Starlight docs site (zh + en)
 ├── packaging/     # nfpm configs + systemd/OpenRC/logrotate
 ├── Dockerfile     # three-stage multi-arch build
-└── .github/workflows/  # release.yml / docker-ghcr.yml / docs.yml
+└── .github/workflows/  # release.yml (single workflow: Release + GHCR image)
 ```
 
 ## Add acceleration URLs
@@ -112,10 +112,18 @@ cd docs && npm ci && npm run build
 CI (manual dispatch):
 
 ```bash
-gh workflow run "ghcr镜像构建" --repo xgp2012/egithub-api -f version=v1.0.0
-gh workflow run "发布二进制文件" --repo xgp2012/egithub-api -f version=v1.0.0
+gh workflow run "发布" --repo xgp2012/egithub-api -f version=v1.0.0
+gh run watch --repo xgp2012/egithub-api --exit-status
 ```
 
-- `.github/workflows/docker-ghcr.yml`: buildx multi-arch push of `ghcr.io/xgp2012/egithub-api:{version,latest}` (leading `v` stripped)
-- `.github/workflows/release.yml`: cross-compile amd64/arm64, UPX, nfpm deb/rpm/apk + tar.gz, publish a GitHub Release
-- `.github/workflows/docs.yml`: on `docs/src/**` changes or manual dispatch, deploy the docs site to GitHub Pages
+The repository keeps a single release workflow, `.github/workflows/release.yml`, which produces both the GitHub Release and the GHCR image in one run:
+
+1. `prepare`: compute the version, image tag (leading `v` stripped) and changelog
+2. `frontend`: build the frontend once and share `src/dist` with both architectures via artifacts
+3. `binaries`: amd64/arm64 matrix in parallel — Go build, UPX, tar.gz, nfpm deb/rpm/apk
+4. `image`: reuse the prebuilt binaries via the Dockerfile's `runtime-prebuilt` stage and push a multi-arch `ghcr.io/xgp2012/egithub-api:{version,latest}`
+5. `release`: aggregate all assets and create/update the GitHub Release
+
+:::note
+The former `docker-ghcr.yml` (image) and `docs.yml` (GitHub Pages) workflows were merged/removed. Image publishing now lives in the release pipeline to avoid rebuilding the frontend; the docs site is built locally with `cd docs && npm ci && npm run build` and deployed by your own hosting.
+:::
