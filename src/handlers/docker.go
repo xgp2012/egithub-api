@@ -279,6 +279,17 @@ func handleBlobRequest(c *gin.Context, imageRef, digest string) {
 		return
 	}
 
+	// HEAD 只需返回元数据。旧实现不区分方法，仍会 Compressed() + io.Copy
+	// 把整个层从上游拉下来，net/http 会丢弃 HEAD 的响应体——上游带宽被白白消耗，
+	// 且可被用来放大流量（限流下仍能重复触发）。
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "application/octet-stream")
+		c.Header("Content-Length", fmt.Sprintf("%d", size))
+		c.Header("Docker-Content-Digest", digest)
+		c.Status(http.StatusOK)
+		return
+	}
+
 	reader, err := layer.Compressed()
 	if err != nil {
 		fmt.Printf("获取layer内容失败: %v\n", err)
@@ -537,7 +548,8 @@ func rewriteAuthHeader(authHeader, proxyHost string) string {
 
 	cfg := config.GetConfig()
 	for _, mapping := range cfg.Registries {
-		if mapping.AuthHost == "" {
+		// 跳过已禁用的映射：它们不参与代理，不应改写 realm
+		if !mapping.Enabled || mapping.AuthHost == "" {
 			continue
 		}
 		authHeader = strings.ReplaceAll(authHeader, "https://"+mapping.AuthHost, proxyToken)
@@ -672,6 +684,15 @@ func handleUpstreamBlobRequest(c *gin.Context, imageRef, digest string, mapping 
 	if err != nil {
 		fmt.Printf("获取layer大小失败: %v\n", err)
 		c.String(http.StatusInternalServerError, "Failed to get layer size")
+		return
+	}
+
+	// 同 handleBlobRequest：HEAD 不应触发整层下载
+	if c.Request.Method == http.MethodHead {
+		c.Header("Content-Type", "application/octet-stream")
+		c.Header("Content-Length", fmt.Sprintf("%d", size))
+		c.Header("Docker-Content-Digest", digest)
+		c.Status(http.StatusOK)
 		return
 	}
 

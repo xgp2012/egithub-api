@@ -27,6 +27,9 @@ type UniversalCache struct {
 
 var GlobalCache = &UniversalCache{}
 
+// maxCacheEntries 缓存条目上限，防止被大量不同 key 撑爆内存
+const maxCacheEntries = 20000
+
 // CacheStats 缓存统计信息
 type CacheStats struct {
 	Total   int `json:"total"`
@@ -74,11 +77,42 @@ func (c *UniversalCache) Get(key string) *CachedItem {
 }
 
 func (c *UniversalCache) Set(key string, data []byte, contentType string, headers map[string]string, ttl time.Duration) {
+	// 容量保护：manifest/token 缓存的 key 含镜像引用与查询串，
+	// 都可被请求方构造出大量不同值。没有上限时长期运行会持续增长直至 OOM。
+	if c.count() >= maxCacheEntries {
+		c.evictExpired()
+		if c.count() >= maxCacheEntries {
+			// 仍然超限：整体清空。manifest/token 都是可重新获取的派生数据，
+			// 清空的代价（一次回源）远低于 OOM。
+			c.Clear()
+		}
+	}
 	c.cache.Store(key, &CachedItem{
 		Data:        data,
 		ContentType: contentType,
 		Headers:     headers,
 		ExpiresAt:   time.Now().Add(ttl),
+	})
+}
+
+// count 返回当前条目数。
+func (c *UniversalCache) count() int {
+	n := 0
+	c.cache.Range(func(_, _ interface{}) bool {
+		n++
+		return true
+	})
+	return n
+}
+
+// evictExpired 删除所有已过期条目。
+func (c *UniversalCache) evictExpired() {
+	now := time.Now()
+	c.cache.Range(func(key, value interface{}) bool {
+		if item, ok := value.(*CachedItem); ok && now.After(item.ExpiresAt) {
+			c.cache.Delete(key)
+		}
+		return true
 	})
 }
 

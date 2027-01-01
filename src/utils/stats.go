@@ -180,12 +180,15 @@ func RequestStatsMiddleware() gin.HandlerFunc {
 		start := time.Now()
 		path := c.Request.URL.Path
 		category := classifyPath(path)
+		// 用 defer 记录：handler panic 时 c.Next() 后续代码不会执行，
+		// 该请求会被漏统计（recovery 仍会写 500，数据却缺失）。
+		defer func() {
+			status := c.Writer.Status()
+			// 统计时折叠动态路径，避免路径基数爆炸
+			globalStats.record(category, normalizeStatsPath(path), status, time.Since(start))
+		}()
 
 		c.Next()
-
-		status := c.Writer.Status()
-		// 统计时折叠动态路径，避免路径基数爆炸（如 /api/tags/ns/name 归一为 /api/tags/*）
-		globalStats.record(category, normalizeStatsPath(path), status, time.Since(start))
 	}
 }
 
@@ -193,6 +196,9 @@ func normalizeStatsPath(path string) string {
 	switch {
 	case strings.HasPrefix(path, "/api/tags/"):
 		return "/api/tags/*"
+	case path == "/token" || strings.HasPrefix(path, "/token/"):
+		// token 请求的查询串不进 path，但 path 本身可能带任意后缀
+		return "/token"
 	case strings.HasPrefix(path, "/v2/"):
 		// /v2/<image>/manifests/<ref> 等，只保留 API 类型
 		if idx := strings.Index(path, "/manifests/"); idx != -1 {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"strings"
@@ -31,8 +32,16 @@ func validate(cfg *AppConfig) ([]string, error) {
 	if cfg.RateLimit.RequestLimit <= 0 {
 		errs = append(errs, fmt.Sprintf("rateLimit.requestLimit=%d 必须为正数", cfg.RateLimit.RequestLimit))
 	}
-	if cfg.RateLimit.PeriodHours <= 0 {
+	// 必须显式排除 NaN/Inf：TOML 的 `periodHours = nan` 或环境变量
+	// RATE_PERIOD_HOURS=Inf 都能通过 `> 0` 判断，随后
+	// rate = limit/(period*3600) 会得到 NaN 或 0，令牌桶行为不可预期
+	// （速率 0 意味着突发额度耗尽后永久拒绝）。
+	if math.IsNaN(cfg.RateLimit.PeriodHours) || math.IsInf(cfg.RateLimit.PeriodHours, 0) {
+		errs = append(errs, fmt.Sprintf("rateLimit.periodHours=%g 非法（不能为 NaN 或无穷大）", cfg.RateLimit.PeriodHours))
+	} else if cfg.RateLimit.PeriodHours <= 0 {
 		errs = append(errs, fmt.Sprintf("rateLimit.periodHours=%g 必须为正数", cfg.RateLimit.PeriodHours))
+	} else if cfg.RateLimit.PeriodHours > 24*365 {
+		errs = append(errs, fmt.Sprintf("rateLimit.periodHours=%g 过大（上限 8760 小时）", cfg.RateLimit.PeriodHours))
 	}
 	if cfg.Download.MaxImages <= 0 {
 		errs = append(errs, fmt.Sprintf("download.maxImages=%d 必须为正数", cfg.Download.MaxImages))

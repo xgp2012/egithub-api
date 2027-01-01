@@ -168,7 +168,9 @@ main()
 
 超时设计：`ReadTimeout 60s`、`WriteTimeout 30min`（为大镜像流式传输留时间）、`IdleTimeout 120s`。
 
-**配置热更新**：`config.Save` / `config.Reload` 发布新快照后会触发 `OnConfigApplied` 钩子——重建 HTTP 客户端（`utils.InitHTTPClients`）、原子替换全局限流器（`utils.SetGlobalLimiter`）、重建 Docker 代理与镜像下载器（`handlers.InitDockerProxy` / `InitImageStreamer`）。访问控制、缓存开关、节点、内容开关等每次请求直接读 `GetConfig()`，天然即时生效。仅 `server.host` / `server.port` / `enableH2C` 需重启进程才会更换监听参数。
+**配置热更新**：`config.Save` / `config.Reload` 在 `publishMu` 内串行执行「加载 → 校验 → 写盘 → 发布快照 → 触发钩子」，钩子负责重建 HTTP 客户端（`utils.InitHTTPClients`，含上游代理热替换与旧 Transport 空闲连接回收）、原子替换全局限流器（`utils.SetGlobalLimiter`）、重建 Docker 代理与镜像下载器（`handlers.InitDockerProxy` / `InitImageStreamer`）。访问控制、缓存开关、节点、内容开关等每次请求直接读 `GetConfig()`，天然即时生效。
+
+**需重启进程才能生效的配置**：`server.host`、`server.port`、`server.enableH2C`（监听参数在 `main` 中一次性使用），以及 `server.enableFrontend`（SPA 路由在 `registerFrontendRoutes` 中按启动时的值一次性注册，热更新不会重建 router）。
 
 ### 4.5 模块依赖关系
 

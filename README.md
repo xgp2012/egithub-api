@@ -176,7 +176,7 @@ docker pull 127.0.0.1:5000/nginx
 | 友情链接 / 赞助商 | 表单化增删改，保存即刻在前台生效 |
 | 缓存管理 | 查看缓存条目数，一键清空 |
 
-保存配置时会先备份为 `config.toml.bak` 再原子重写，**除监听地址/端口外都立即生效，不需要重启**。
+保存配置时会先备份为 `config.toml.bak` 再原子重写。**限流、IP/仓库黑白名单、上游代理、下载上限、缓存开关与 TTL、Registry 映射、加速节点、内容开关与条目都立即生效**；`server.host`、`server.port`、`server.enableH2C`、`server.enableFrontend` 属于启动期参数，需要重启进程才生效。
 
 > ⚠️ 后台保存需要 `config.toml` 可写，**不要**用 `:ro` 只读挂载。若坚持只读，可用环境变量 `ADMIN_PASSWORD` 设置初始密码。
 
