@@ -1,12 +1,12 @@
 ﻿---
 title: System Installation
-description: Deploy li-gh-proxy with deb, rpm, or apk packages and manage the service.
+description: Deploy EGithubAPI with deb, rpm, or apk packages and manage the service.
 ---
 
 ## Install Script
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LiStudioorg/li-gh-proxy/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/LiStudioorg/EGithubAPI/main/install.sh | sh
 ```
 
 Supports `amd64` / `arm64` with `apt`, `dnf`, `apk`, and other package managers.
@@ -15,42 +15,42 @@ Supports `amd64` / `arm64` with `apt`, `dnf`, `apk`, and other package managers.
 
 | Path | Description |
 |------|-------------|
-| `/etc/li-gh-proxy/config.toml` | Configuration file |
-| `/usr/bin/li-gh-proxy` | Binary |
-| `/lib/systemd/system/li-gh-proxy.service` | systemd unit (Debian/Ubuntu/RHEL) |
-| `/etc/init.d/li-gh-proxy` | OpenRC service (Alpine) |
-| `/var/log/li-gh-proxy.log` | Alpine log file |
+| `/etc/EGithubAPI/config.toml` | Configuration file |
+| `/usr/bin/EGithubAPI` | Binary |
+| `/lib/systemd/system/EGithubAPI.service` | systemd unit (Debian/Ubuntu/RHEL) |
+| `/etc/init.d/EGithubAPI` | OpenRC service (Alpine) |
+| `/var/log/EGithubAPI.log` | Alpine log file |
 
 ## systemd
 
 ```bash
-sudo systemctl status li-gh-proxy    # Check service status
-sudo systemctl restart li-gh-proxy   # Restart after config changes
-sudo journalctl -u li-gh-proxy -f    # Follow logs
-sudo nano /etc/li-gh-proxy/config.toml  # Edit config
+sudo systemctl status EGithubAPI    # Check service status
+sudo systemctl restart EGithubAPI   # Restart after config changes
+sudo journalctl -u EGithubAPI -f    # Follow logs
+sudo nano /etc/EGithubAPI/config.toml  # Edit config
 ```
 
 Uninstall:
 
 ```bash
-sudo apt purge li-gh-proxy   # Debian/Ubuntu — remove package and config
+sudo apt purge EGithubAPI   # Debian/Ubuntu — remove package and config
 ```
 
 ## OpenRC (Alpine)
 
 ```bash
-sudo rc-service li-gh-proxy status   # Check status
-sudo rc-service li-gh-proxy restart  # Restart service
-sudo tail -f /var/log/li-gh-proxy.log  # Follow logs
-sudo vi /etc/li-gh-proxy/config.toml   # Edit config
+sudo rc-service EGithubAPI status   # Check status
+sudo rc-service EGithubAPI restart  # Restart service
+sudo tail -f /var/log/EGithubAPI.log  # Follow logs
+sudo vi /etc/EGithubAPI/config.toml   # Edit config
 ```
 
 Uninstall:
 
 ```bash
-sudo apk del li-gh-proxy   # Remove package
+sudo apk del EGithubAPI   # Remove package
 ```
 
 ## Production recommendation
 
-For public or team use, point a **custom domain** at li-gh-proxy through Caddy / Nginx with **HTTPS enabled**, instead of exposing `http://IP:5000` long term. This provides TLS, correct client IP forwarding, and safer access. See [Reverse Proxy](/en/deployment/reverse-proxy/) and [Recommended Architecture](/en/deployment/architecture/).
+For public or team use, point a **custom domain** at EGithubAPI through Caddy / Nginx with **HTTPS enabled**, instead of exposing `http://IP:5000` long term. This provides TLS, correct client IP forwarding, and safer access. See [Reverse Proxy](/en/deployment/reverse-proxy/) and [Recommended Architecture](/en/deployment/architecture/).

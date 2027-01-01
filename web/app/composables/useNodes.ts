@@ -30,6 +30,7 @@ export function useNodes() {
   const selectedUrl = useState<string>('accelerator-node-url', () => '')
 
   const currentHost = computed(() => (import.meta.client ? window.location.host : ''))
+  const currentOrigin = computed(() => (import.meta.client ? window.location.origin : ''))
 
   const resolved = computed<ResolvedNode>(() => {
     const node = nodes.value.find((n) => n.url === selectedUrl.value)
@@ -41,7 +42,11 @@ export function useNodes() {
         // URL 非法时回退当前站点
       }
     }
-    return { origin: `https://${currentHost.value}`, host: currentHost.value }
+    // 尊重当前站点的真实协议：本地 http 开发或反代未开 HTTPS 时不能强制生成 https 链接
+    return {
+      origin: currentOrigin.value || (currentHost.value ? `https://${currentHost.value}` : ''),
+      host: currentHost.value,
+    }
   })
 
   const origin = computed(() => resolved.value.origin)

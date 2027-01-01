@@ -14,7 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pelletier/go-toml/v2"
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 /*

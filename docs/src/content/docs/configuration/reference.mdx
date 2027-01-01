@@ -1,6 +1,6 @@
 ﻿---
 title: config.toml 参考
-description: li-gh-proxy 配置文件完整参考。
+description: EGithubAPI 配置文件完整参考。
 ---
 
 配置文件默认路径为工作目录下的 `config.toml`，可通过 `CONFIG_PATH` 环境变量覆盖。完整环境变量列表见 [环境变量](/configuration/environment/)。
@@ -69,7 +69,7 @@ Docker 拉取一个镜像会请求多个 layer，每个 HTTP 请求均消耗限�
 默认预置 `ghcr.io`、`gcr.io`、`quay.io`、`registry.k8s.io`。Docker Hub 固定走 `registry-1.docker.io`，不在此段配置。
 
 :::note
-当前版本对所有 Registry 均使用匿名拉取（`authn.Anonymous`），`authType` 仅用于标识认证端点类型，**尚未**实现 GitHub Token 或 Google 服务账号等私有仓库凭据，且不转发客户端 `Authorization` 头。**无法**通过 li-gh-proxy 拉取需要认证的私有镜像。
+当前版本对所有 Registry 均使用匿名拉取（`authn.Anonymous`），`authType` 仅用于标识认证端点类型，**尚未**实现 GitHub Token 或 Google 服务账号等私有仓库凭据，且不转发客户端 `Authorization` 头。**无法**通过 EGithubAPI 拉取需要认证的私有镜像。
 :::
 
 ## [tokenCache]

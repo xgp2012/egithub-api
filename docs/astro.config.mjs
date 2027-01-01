@@ -6,7 +6,7 @@ export default defineConfig({
   base: '/',
   integrations: [
     starlight({
-      title: 'li-gh-proxy',
+      title: 'EGithubAPI',
       description: 'Docker 与 GitHub 加速代理服务文档',
       defaultLocale: 'root',
       locales: {
@@ -20,18 +20,18 @@ export default defineConfig({
         },
       },
       logo: {
-        alt: 'li-gh-proxy',
+        alt: 'EGithubAPI',
         src: './src/assets/logo.svg',
       },
       social: [
         {
           icon: 'github',
           label: 'GitHub',
-          href: 'https://github.com/LiStudioorg/li-gh-proxy',
+          href: 'https://github.com/LiStudioorg/EGithubAPI',
         },
       ],
       editLink: {
-        baseUrl: 'https://github.com/LiStudioorg/li-gh-proxy/edit/main/docs/',
+        baseUrl: 'https://github.com/LiStudioorg/EGithubAPI/edit/main/docs/',
       },
       sidebar: [
         {

@@ -1,4 +1,4 @@
-# li-gh-proxy
+# EGithubAPI
 
  **Docker 和 GitHub 加速代理服务器**
 
@@ -6,7 +6,7 @@
 
 
 <p align="center">
-  <img src="https://count.getloli.com/get/@LiStudioorg.li-gh-proxy?theme=rule34" alt="Visitors">
+  <img src="https://count.getloli.com/get/@LiStudioorg.EGithubAPI?theme=rule34" alt="Visitors">
 </p>
 
 
@@ -32,10 +32,10 @@
 
 ```bash
 docker run -d \
-  --name li-gh-proxy \
+  --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
-  ghcr.io/listudioorg/li-gh-proxy
+  ghcr.io/listudioorg/egithubapi
 ```
 
 验证服务：
@@ -51,14 +51,14 @@ curl http://127.0.0.1:5000/ready
 自动识别 `amd64` / `arm64` 与 `apt`、`dnf`、`apk` 等包管理器：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LiStudioorg/li-gh-proxy/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/LiStudioorg/EGithubAPI/main/install.sh | sh
 ```
 
-安装后配置文件位于 `/etc/li-gh-proxy/config.toml`，服务自动启动。
+安装后配置文件位于 `/etc/EGithubAPI/config.toml`，服务自动启动。
 
 ### 快速上手
 
-将 `yourdomain.com` 换成你的 `li-gh-proxy` 地址
+将 `yourdomain.com` 换成你的 `EGithubAPI` 地址
 ```bash
 # Docker 镜像加速
 docker pull yourdomain.com/nginx
@@ -67,7 +67,7 @@ docker pull yourdomain.com/nginx
 wget "https://yourdomain.com/https://github.com/owner/repo/releases/download/v1.0.0/app.tar.gz"
 
 # Git clone 加速
-git clone https://yourdomain.com/https://github.com/LiStudioorg/li-gh-proxy.git
+git clone https://yourdomain.com/https://github.com/LiStudioorg/EGithubAPI.git
 ```
 
 > **生产环境建议**：绑定自有域名，通过 Caddy / Nginx 反代并开启 HTTPS，不要长期暴露裸 `http://IP:5000`。详见 [文档](https://docs.52013120.xyz/getting-started/quick-start/)。

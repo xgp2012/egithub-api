@@ -4,7 +4,7 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 // RegisterNodesRoute 注册加速节点 API。

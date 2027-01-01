@@ -7,7 +7,7 @@ import Skeleton from 'fuxsto-design/skeleton'
 import { fetchFriends, ApiError, type FriendLink } from '~/utils/api'
 import { errorMessage } from '~/utils/format'
 
-useHead({ title: '友情链接 · li-gh-proxy' })
+useHead({ title: '友情链接 · EGithubAPI' })
 
 const friends = ref<FriendLink[]>([])
 const loading = ref(true)

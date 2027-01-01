@@ -9,8 +9,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"li-gh-proxy/config"
-	"li-gh-proxy/utils"
+	"egithubapi/config"
+	"egithubapi/utils"
 )
 
 var (

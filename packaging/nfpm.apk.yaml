@@ -1,4 +1,4 @@
-name: li-gh-proxy
+name: egithubapi
 arch: ${NFPM_ARCH}
 platform: linux
 version: ${NFPM_VERSION}
@@ -8,30 +8,30 @@ priority: optional
 maintainer: LiStudioorg
 description: Docker and GitHub acceleration proxy server
 vendor: LiStudioorg
-homepage: https://github.com/LiStudioorg/li-gh-proxy
+homepage: https://github.com/LiStudioorg/EGithubAPI
 license: MIT
 depends:
   - logrotate
 
 contents:
-  - src: ./build/package-root/li-gh-proxy
-    dst: /usr/bin/li-gh-proxy
+  - src: ./build/package-root/EGithubAPI
+    dst: /usr/bin/EGithubAPI
     file_info:
       mode: 0755
 
   - src: ./src/config.toml
-    dst: /etc/li-gh-proxy/config.toml
+    dst: /etc/EGithubAPI/config.toml
     type: config|noreplace
     file_info:
       mode: 0644
 
-  - src: ./packaging/li-gh-proxy.openrc
-    dst: /etc/init.d/li-gh-proxy
+  - src: ./packaging/EGithubAPI.openrc
+    dst: /etc/init.d/EGithubAPI
     file_info:
       mode: 0755
 
-  - src: ./packaging/li-gh-proxy.logrotate
-    dst: /etc/logrotate.d/li-gh-proxy
+  - src: ./packaging/EGithubAPI.logrotate
+    dst: /etc/logrotate.d/EGithubAPI
     file_info:
       mode: 0644
 

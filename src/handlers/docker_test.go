@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 func TestParseRegistryPath(t *testing.T) {

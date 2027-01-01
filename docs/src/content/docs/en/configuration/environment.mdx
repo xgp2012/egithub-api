@@ -1,6 +1,6 @@
 ﻿---
 title: Environment Variables
-description: Environment variables supported by li-gh-proxy.
+description: Environment variables supported by EGithubAPI.
 ---
 
 Environment variables override config after `config.toml` is loaded. Sections not listed here (e.g. `[registries]`, `[tokenCache]`, `[access].whiteList`) can only be changed in the config file. Invalid values (e.g. `SERVER_PORT=abc`) produce a `配置警告` log line and the variable is ignored — startup is not affected.
@@ -29,7 +29,7 @@ Environment variables override config after `config.toml` is loaded. Sections no
 
 ```bash
 # systemd / local
-CONFIG_PATH=/etc/li-gh-proxy/config.toml ./li-gh-proxy
+CONFIG_PATH=/etc/EGithubAPI/config.toml ./EGithubAPI
 
 # Docker quick overrides
 docker run -d \
@@ -37,13 +37,13 @@ docker run -d \
   -e RATE_LIMIT=1000 \
   -e IP_WHITELIST=10.0.0.0/8,192.168.1.100 \
   -v ./config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/li-gh-proxy
+  ghcr.io/listudioorg/egithubapi
 ```
 
 ## Use Cases
 
 | Scenario | Recommendation |
 |----------|----------------|
-| systemd service | `CONFIG_PATH=/etc/li-gh-proxy/config.toml` (built into service file) |
+| systemd service | `CONFIG_PATH=/etc/EGithubAPI/config.toml` (built into service file) |
 | Docker | Mount `/app/config.toml`, use `-e` for quick overrides |
 | Local development | `CONFIG_PATH=./src/config.toml go run .` |

@@ -1,4 +1,4 @@
-/var/log/li-gh-proxy.log {
+/var/log/EGithubAPI.log {
     weekly
     maxsize 50M
     rotate 4

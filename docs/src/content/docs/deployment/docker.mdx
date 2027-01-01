@@ -1,17 +1,17 @@
 ﻿---
 title: Docker 部署
-description: 使用 Docker 与 Docker Compose 部署 li-gh-proxy。
+description: 使用 Docker 与 Docker Compose 部署 EGithubAPI。
 ---
 
 ## docker run
 
 ```bash
 docker run -d \
-  --name li-gh-proxy \
+  --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
   -v ./src/config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/li-gh-proxy
+  ghcr.io/listudioorg/egithubapi
 ```
 
 ## Docker Compose
@@ -30,7 +30,7 @@ Compose 挂载两项：
 日志轮转（`200m × 3`）已在 Compose 内配置，无需在 `docker run` 中重复设置。
 
 :::caution
-生产环境建议不要将 `5000` 直接映射到公网。更安全的做法是让 Caddy/Nginx 容器访问 li-gh-proxy 内网地址。
+生产环境建议不要将 `5000` 直接映射到公网。更安全的做法是让 Caddy/Nginx 容器访问 EGithubAPI 内网地址。
 :::
 
 ## 与反代配合
@@ -38,8 +38,8 @@ Compose 挂载两项：
 典型 Compose 结构：
 
 ```
-caddy:    对外 443，反代 li-gh-proxy:5000
-li-gh-proxy: 仅内网暴露 5000，不映射到宿主机公网
+caddy:    对外 443，反代 EGithubAPI:5000
+EGithubAPI: 仅内网暴露 5000，不映射到宿主机公网
 ```
 
 ## 健康检查

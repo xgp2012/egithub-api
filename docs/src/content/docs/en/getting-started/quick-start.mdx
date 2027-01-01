@@ -1,19 +1,19 @@
 ﻿---
 title: Quick Start
-description: Run li-gh-proxy in minutes with Docker or the install script.
+description: Run EGithubAPI in minutes with Docker or the install script.
 ---
 
-li-gh-proxy supports Docker images and native package installation.
+EGithubAPI supports Docker images and native package installation.
 
 ## Docker (Recommended)
 
 ```bash
 docker run -d \
-  --name li-gh-proxy \
+  --name EGithubAPI \
   -p 5000:5000 \
   --restart always \
   -v /path/to/config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/li-gh-proxy
+  ghcr.io/listudioorg/egithubapi
 ```
 
 :::tip
@@ -25,10 +25,10 @@ docker run -d \
 Auto-detects OS and architecture, downloads `.deb`, `.rpm`, or `.apk` from GitHub Releases:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/LiStudioorg/li-gh-proxy/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/LiStudioorg/EGithubAPI/main/install.sh | sh
 ```
 
-The service starts automatically. Config is at `/etc/li-gh-proxy/config.toml`.
+The service starts automatically. Config is at `/etc/EGithubAPI/config.toml`.
 
 ## Verify
 
@@ -41,7 +41,7 @@ Expected response:
 ```json
 {
   "ready": true,
-  "service": "li-gh-proxy",
+  "service": "EGithubAPI",
   "version": "v1.x.x",
   "start_time_unix": 1710000000,
   "uptime_sec": 42.5,

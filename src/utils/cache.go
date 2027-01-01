@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 // CachedItem 通用缓存项

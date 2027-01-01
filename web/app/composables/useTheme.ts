@@ -1,3 +1,21 @@
+const THEME_STORAGE_KEY = 'theme'
+
+function readStoredTheme(): string | null {
+  try {
+    return localStorage.getItem(THEME_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function persistTheme(dark: boolean) {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, dark ? 'dark' : 'light')
+  } catch {
+    // 隐私模式或存储被禁用时仅放弃持久化
+  }
+}
+
 export function useTheme() {
   const isDark = useState('theme-dark', () => false)
 
@@ -5,17 +23,20 @@ export function useTheme() {
     isDark.value = dark
     if (import.meta.client) {
       document.documentElement.classList.toggle('dark', dark)
-      localStorage.setItem('theme', dark ? 'dark' : 'light')
+      persistTheme(dark)
     }
   }
 
   function init() {
     if (import.meta.client) {
-      const saved = localStorage.getItem('theme')
+      const saved = readStoredTheme()
+      const prefersDark = typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)').matches
+        : false
       apply(
         saved === 'dark' || saved === 'light'
           ? saved === 'dark'
-          : window.matchMedia('(prefers-color-scheme: dark)').matches,
+          : prefersDark,
       )
     }
   }

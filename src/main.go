@@ -18,9 +18,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
-	"li-gh-proxy/config"
-	"li-gh-proxy/handlers"
-	"li-gh-proxy/utils"
+	"egithubapi/config"
+	"egithubapi/handlers"
+	"egithubapi/utils"
 )
 
 //go:embed all:dist
@@ -226,14 +226,14 @@ func main() {
 
 	precompressStaticAssets()
 
-	fmt.Printf("li-gh-proxy 启动成功\n")
+	fmt.Printf("EGithubAPI 启动成功\n")
 	fmt.Printf("监听地址: %s:%d\n", cfg.Server.Host, cfg.Server.Port)
 	fmt.Printf("限流配置: %d请求/%g小时\n", cfg.RateLimit.RequestLimit, cfg.RateLimit.PeriodHours)
 	if cfg.Server.EnableH2C {
 		fmt.Printf("H2c: 已启用\n")
 	}
 	fmt.Printf("版本号: %s\n", Version)
-	fmt.Printf("项目地址: https://github.com/LiStudioorg/li-gh-proxy\n")
+	fmt.Printf("项目地址: https://github.com/LiStudioorg/EGithubAPI\n")
 
 	server := &http.Server{
 		Addr:         fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
@@ -285,7 +285,7 @@ func initHealthRoutes(router *gin.Engine) {
 		_, uptimeSec, uptimeHuman := getUptimeInfo()
 		c.JSON(http.StatusOK, gin.H{
 			"ready":           true,
-			"service":         "li-gh-proxy",
+			"service":         "EGithubAPI",
 			"version":         Version,
 			"start_time_unix": serviceStartTime.Unix(),
 			"uptime_sec":      uptimeSec,

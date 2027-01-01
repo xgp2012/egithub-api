@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 func TestParseDockerImage(t *testing.T) {

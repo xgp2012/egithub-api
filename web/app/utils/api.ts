@@ -104,7 +104,7 @@ export function prepareBatchDownload(body: {
   return getJSON<PrepareDownloadResponse>('/api/image/batch?mode=prepare', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, platform: body.platform?.trim() || undefined }),
   })
 }
 

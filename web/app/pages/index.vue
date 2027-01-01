@@ -7,7 +7,7 @@ import Chip from 'fuxsto-design/chip'
 import Alert from 'fuxsto-design/alert'
 import { copyText } from '~/utils/format'
 
-useHead({ title: 'GitHub 加速 · li-gh-proxy' })
+useHead({ title: 'GitHub 加速 · EGithubAPI' })
 
 const { origin, host, load } = useNodes()
 
@@ -50,9 +50,14 @@ const dockerExamples = computed(() => [
 const allowedHosts = [
   'github.com/',
   'raw.githubusercontent.com/',
+  'raw.github.com/',
   'gist.githubusercontent.com/',
+  'gist.github.com/',
+  'api.github.com/repos/',
   'huggingface.co/',
   'cdn-lfs.hf.co/',
+  'github.githubassets.com/',
+  'opengraph.githubassets.com/',
 ]
 
 function formatLink() {
@@ -94,7 +99,7 @@ function onOpen() {
   <div class="mx-auto max-w-3xl">
     <PageHero
       eyebrow="面向开发者和运维人员的加速服务"
-      title="li-gh-proxy"
+      title="EGithubAPI"
       subtitle="GitHub 文件加速 · Docker 镜像加速 · Hugging Face 资源"
       gradient
     >

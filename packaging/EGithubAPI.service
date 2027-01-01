@@ -1,5 +1,5 @@
 [Unit]
-Description=li-gh-proxy
+Description=EGithubAPI
 After=network-online.target
 Wants=network-online.target
 
@@ -7,13 +7,13 @@ Wants=network-online.target
 Type=simple
 User=root
 Group=root
-Environment=CONFIG_PATH=/etc/li-gh-proxy/config.toml
-ExecStart=/usr/bin/li-gh-proxy
+Environment=CONFIG_PATH=/etc/EGithubAPI/config.toml
+ExecStart=/usr/bin/EGithubAPI
 Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
-SyslogIdentifier=li-gh-proxy
+SyslogIdentifier=EGithubAPI
 
 [Install]
 WantedBy=multi-user.target

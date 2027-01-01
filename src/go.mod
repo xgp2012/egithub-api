@@ -1,4 +1,4 @@
-module li-gh-proxy
+module egithubapi
 
 go 1.26
 

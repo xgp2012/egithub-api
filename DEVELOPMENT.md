@@ -1,10 +1,10 @@
-# li-gh-proxy 开发文档
+# EGithubAPI 开发文档
 
-> 本文面向开发者，介绍 li-gh-proxy 的整体架构、模块划分、核心设计、本地开发与构建发布流程。
+> 本文面向开发者，介绍 EGithubAPI 的整体架构、模块划分、核心设计、本地开发与构建发布流程。
 
 ## 1. 项目概述
 
-li-gh-proxy 是一个轻量级、高性能的多功能加速代理服务，核心能力：
+EGithubAPI 是一个轻量级、高性能的多功能加速代理服务，核心能力：
 
 | 能力 | 说明 |
 |---|---|
@@ -41,8 +41,8 @@ li-gh-proxy 是一个轻量级、高性能的多功能加速代理服务，核�
 ## 3. 目录结构
 
 ```
-li-gh-proxy/
-├── src/                        # Go 后端（module: li-gh-proxy）
+EGithubAPI/
+├── src/                        # Go 后端（module: egithubapi）
 │   ├── main.go                 # 入口：路由注册、embed 静态资源、HTTP Server
 │   ├── main_test.go            # 全栈集成测试
 │   ├── config.toml             # 默认配置模板（也是 Docker 镜像内配置）
@@ -236,7 +236,7 @@ main.go
 - **友链字段**：`name`、`url`（必填）；`description`、`avatar`（可选）。按文件名排序。
 - **赞助商字段**：`name`、`url`（必填）；`logo`、`description`、`tier`（可选，排序权重，数字越小越靠前，缺省 0，同 tier 按文件名排序）。
 - **热加载**：`contentLoader[T]` 泛型加载器，5s TTL 缓存（与 config 副本缓存机制对齐），缓存以 dataDir 为键——切换目录立即失效。返回浅拷贝防止调用方污染缓存。
-- **dataDir 解析**：相对路径统一基于**配置文件所在目录**解析（deb → `/etc/li-gh-proxy/data/...`、Docker → `/app/data/...`、本地开发 → `src/data/...`），在 `LoadConfig` 的 `resolveContentDirs` 中完成，快照内保存绝对路径。Docker Compose 已挂载 `./data:/app/data`，宿主机直接在 `./data/friends/`、`./data/sponsors/` 下维护数据文件。
+- **dataDir 解析**：相对路径统一基于**配置文件所在目录**解析（deb → `/etc/EGithubAPI/data/...`、Docker → `/app/data/...`、本地开发 → `src/data/...`），在 `LoadConfig` 的 `resolveContentDirs` 中完成，快照内保存绝对路径。Docker Compose 已挂载 `./data:/app/data`，宿主机直接在 `./data/friends/`、`./data/sponsors/` 下维护数据文件。
 - **API**：`/api/features` 返回两功能开关；`/api/friends`、`/api/sponsors` 在功能关闭时返回 404（`code: FEATURE_DISABLED`），前端据此隐藏导航入口与首页区块。
 - **默认关闭**：`enabled = false`，需在配置文件或环境变量中显式开启。
 
@@ -356,7 +356,7 @@ go test ./...     # 单测 + main_test.go 集成测试（httptest 全栈）
 3. **runtime**：`alpine`，仅二进制 + config.toml
 
 ```bash
-docker buildx build --platform linux/amd64,linux/arm64 -t li-gh-proxy:local .
+docker buildx build --platform linux/amd64,linux/arm64 -t EGithubAPI:local .
 ```
 
 **Docker Compose 部署**：`docker-compose.yml` 挂载两项——`./config.toml:/app/config.toml:ro`（首次部署 `cp src/config.toml ./config.toml` 后修改）与 `./data:/app/data`（友链/赞助商数据目录，仅在配置启用 `[friends]`/`[sponsors]` 后使用，宿主机在 `./data/friends/`、`./data/sponsors/` 下每个 `*.toml` 一条记录）。已配置日志轮转（`200m × 3`）。
@@ -365,8 +365,8 @@ docker buildx build --platform linux/amd64,linux/arm64 -t li-gh-proxy:local .
 
 `packaging/nfpm.{deb-rpm,apk}.yaml`，通过 `NFPM_ARCH` / `NFPM_VERSION` 注入：
 
-- 二进制 → `/usr/bin/li-gh-proxy`；配置 → `/etc/li-gh-proxy/config.toml`（noreplace，升级不覆盖）
-- deb/rpm：systemd unit（`CONFIG_PATH=/etc/li-gh-proxy/config.toml`，`Restart=always`）
+- 二进制 → `/usr/bin/EGithubAPI`；配置 → `/etc/EGithubAPI/config.toml`（noreplace，升级不覆盖）
+- deb/rpm：systemd unit（`CONFIG_PATH=/etc/EGithubAPI/config.toml`，`Restart=always`）
 - apk：OpenRC + logrotate
 
 ### 9.3 CI/CD（.github/workflows）
@@ -386,7 +386,7 @@ gh run watch --exit-status     # 跟踪进度
 
 > **版本号约定**：`docker-ghcr.yml` 会剥离输入版本的前导 `v`（`v1.3.0` → 镜像 tag `1.3.0`），同时推送 `{版本,latest}` 两个 tag；只推镜像，不创建 git tag / Release。
 
-> **注意**：本仓库为 fork（`LiStudioorg/li-gh-proxy`）。仓库相关引用（`install.sh`、README、workflow 产物地址、文档站、nfpm 元数据）已统一指向本仓库；GHCR 镜像名使用小写 `ghcr.io/listudioorg/li-gh-proxy`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明与 FAQ 中引用的上游 issue 链接保持原样（fork 不继承 issue）。文档站域名 `docs.52013120.xyz` 仍为上游域名，如需自有域名需另行替换。
+> **注意**：本仓库为 fork（`LiStudioorg/EGithubAPI`）。仓库相关引用（`install.sh`、README、workflow 产物地址、文档站、nfpm 元数据）已统一指向本仓库；GHCR 镜像名使用小写 `ghcr.io/listudioorg/egithubapi`（与 `docker-ghcr.yml` 中 `github.repository` 自动小写的结果一致）。LICENSE 版权声明与 FAQ 中引用的上游 issue 链接保持原样（fork 不继承 issue）。文档站域名 `docs.52013120.xyz` 仍为上游域名，如需自有域名需另行替换。
 
 ---
 

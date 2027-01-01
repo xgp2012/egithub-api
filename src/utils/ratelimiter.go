@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 const (
@@ -225,7 +225,7 @@ func (i *IPRateLimiter) GetLimiter(ip string) (*rate.Limiter, bool) {
 func RateLimitMiddleware(limiter *IPRateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
-		if path == "/" || path == "/images" || path == "/search" ||
+		if path == "/" || path == "/images" || path == "/search" || path == "/links" ||
 			path == "/favicon.ico" ||
 			strings.HasPrefix(path, "/assets/") {
 			c.Next()

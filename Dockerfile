@@ -18,13 +18,13 @@ RUN apk add --no-cache upx && go mod download
 COPY src/ .
 COPY --from=frontend /src/dist ./dist
 
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.Version=${VERSION}" -trimpath -o li-gh-proxy . && upx -9 li-gh-proxy
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH} go build -ldflags="-s -w -X main.Version=${VERSION}" -trimpath -o EGithubAPI . && upx -9 EGithubAPI
 
 FROM alpine
 
 WORKDIR /app
 
-COPY --from=builder /app/li-gh-proxy .
+COPY --from=builder /app/EGithubAPI .
 COPY --from=builder /app/config.toml .
 
-CMD ["./li-gh-proxy"]
+CMD ["./EGithubAPI"]

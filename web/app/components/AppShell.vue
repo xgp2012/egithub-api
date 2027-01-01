@@ -43,7 +43,7 @@ onMounted(() => {
           <span class="brand-mark flex size-9 items-center justify-center rounded-lg">
             <Zap class="size-[18px]" />
           </span>
-          <span>li-gh-proxy</span>
+          <span>EGithubAPI</span>
         </NuxtLink>
 
         <nav class="hidden items-center gap-1.5 md:flex">
@@ -124,7 +124,7 @@ onMounted(() => {
 
     <footer class="flex justify-center pb-10 pt-2">
       <a
-        href="https://github.com/LiStudioorg/li-gh-proxy"
+        href="https://github.com/LiStudioorg/EGithubAPI"
         target="_blank"
         rel="noopener noreferrer"
         aria-label="GitHub"

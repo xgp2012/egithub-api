@@ -1,6 +1,6 @@
 ﻿---
 title: config.toml Reference
-description: Complete reference for the li-gh-proxy configuration file.
+description: Complete reference for the EGithubAPI configuration file.
 ---
 
 Default config path is `./config.toml` in the working directory. Override with `CONFIG_PATH`. See [Environment Variables](/en/configuration/environment/) for the full env var list.
@@ -69,7 +69,7 @@ Per-registry keys:
 Defaults include `ghcr.io`, `gcr.io`, `quay.io`, `registry.k8s.io`. Docker Hub always proxies to `registry-1.docker.io` and is not configured here.
 
 :::note
-All registries currently use anonymous pulls (`authn.Anonymous`). `authType` labels the auth endpoint only — **GitHub tokens and Google service accounts are not yet implemented**, and client `Authorization` headers are not forwarded. **Private authenticated images cannot be pulled through li-gh-proxy.**
+All registries currently use anonymous pulls (`authn.Anonymous`). `authType` labels the auth endpoint only — **GitHub tokens and Google service accounts are not yet implemented**, and client `Authorization` headers are not forwarded. **Private authenticated images cannot be pulled through EGithubAPI.**
 :::
 
 ## [tokenCache]

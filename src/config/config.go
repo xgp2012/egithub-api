@@ -53,7 +53,7 @@ func LoadConfig() error {
 	printWarnings(overrideFromEnv(cfg))
 
 	// 内容目录（友链/赞助商）相对路径统一基于配置文件所在目录解析：
-	// deb/rpm 部署 → /etc/li-gh-proxy/data/...；Docker → /app/data/...；本地开发 → src/data/...
+	// deb/rpm 部署 → /etc/egithubapi/data/...；Docker → /app/data/...；本地开发 → src/data/...
 	// 必须在 validate 之前完成，保证快照中存储的是最终绝对路径
 	resolveContentDirs(cfg, filepath.Dir(path))
 

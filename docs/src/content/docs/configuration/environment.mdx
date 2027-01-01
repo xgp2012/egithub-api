@@ -1,6 +1,6 @@
 ﻿---
 title: 环境变量
-description: li-gh-proxy 支持的环境变量说明。
+description: EGithubAPI 支持的环境变量说明。
 ---
 
 环境变量在加载 `config.toml` 之后覆盖对应配置项。未列出的配置段（如 `[registries]`、`[tokenCache]`、`[access].whiteList`）只能通过配置文件修改。环境变量值非法时（如 `SERVER_PORT=abc`），服务会打印 `配置警告` 并忽略该变量，不影响启动。
@@ -29,7 +29,7 @@ description: li-gh-proxy 支持的环境变量说明。
 
 ```bash
 # systemd / 本地运行
-CONFIG_PATH=/etc/li-gh-proxy/config.toml ./li-gh-proxy
+CONFIG_PATH=/etc/EGithubAPI/config.toml ./EGithubAPI
 
 # Docker 快速调参
 docker run -d \
@@ -37,13 +37,13 @@ docker run -d \
   -e RATE_LIMIT=1000 \
   -e IP_WHITELIST=10.0.0.0/8,192.168.1.100 \
   -v ./config.toml:/app/config.toml:ro \
-  ghcr.io/listudioorg/li-gh-proxy
+  ghcr.io/listudioorg/egithubapi
 ```
 
 ## 使用场景
 
 | 场景 | 建议 |
 |------|------|
-| systemd 服务 | `CONFIG_PATH=/etc/li-gh-proxy/config.toml`（服务文件已内置） |
+| systemd 服务 | `CONFIG_PATH=/etc/EGithubAPI/config.toml`（服务文件已内置） |
 | Docker | 挂载 `/app/config.toml`，临时参数用 `-e` |
 | 开发调试 | `CONFIG_PATH=./src/config.toml go run .` |

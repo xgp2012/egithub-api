@@ -1,6 +1,6 @@
 <script setup lang="ts">
 useHead({
-  title: 'li-gh-proxy',
+  title: 'EGithubAPI',
 })
 </script>
 

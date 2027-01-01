@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"li-gh-proxy/utils"
+	"egithubapi/utils"
 )
 
 // SearchResult Docker Hub搜索结果

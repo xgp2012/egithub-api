@@ -3,7 +3,7 @@ package utils
 import (
 	"strings"
 
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 // ResourceType 资源类型

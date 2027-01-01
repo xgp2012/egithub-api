@@ -6,7 +6,7 @@ import (
 	"os"
 	"time"
 
-	"li-gh-proxy/config"
+	"egithubapi/config"
 )
 
 var (

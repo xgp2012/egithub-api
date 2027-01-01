@@ -1,5 +1,5 @@
 {
-  "name": "li-gh-proxy-docs",
+  "name": "egithubapi-docs",
   "private": true,
   "type": "module",
   "packageManager": "npm@11.12.1",

@@ -1,9 +1,9 @@
 ﻿---
 title: Security Overview
-description: li-gh-proxy security model, risks, and best practices.
+description: EGithubAPI security model, risks, and best practices.
 ---
 
-li-gh-proxy is an open proxy service — improper deployment creates abuse risk. Follow these practices to reduce exposure.
+EGithubAPI is an open proxy service — improper deployment creates abuse risk. Follow these practices to reduce exposure.
 
 ## Core Mechanisms
 
@@ -18,7 +18,7 @@ li-gh-proxy is an open proxy service — improper deployment creates abuse risk.
 
 ## Not Built In
 
-li-gh-proxy has **no** admin login, Basic Auth, API keys, or Prometheus `/metrics`. The web UI is a public SPA — security relies on network placement and configuration.
+EGithubAPI has **no** admin login, Basic Auth, API keys, or Prometheus `/metrics`. The web UI is a public SPA — security relies on network placement and configuration.
 
 ## Main Risks
 
@@ -28,7 +28,7 @@ li-gh-proxy has **no** admin login, Basic Auth, API keys, or Prometheus `/metric
 
 ## Recommendations
 
-- Use [Recommended Architecture](/en/deployment/architecture/): CDN (optional) → reverse proxy → li-gh-proxy
+- Use [Recommended Architecture](/en/deployment/architecture/): CDN (optional) → reverse proxy → EGithubAPI
 - Configure `[access].whiteList` for public services
 - Overwrite `X-Forwarded-For`, `X-Real-IP`, and `X-Forwarded-Host` at the proxy
 - Expose public services through a reverse proxy instead of port 5000 directly

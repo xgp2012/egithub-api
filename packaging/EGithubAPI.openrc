@@ -1,16 +1,16 @@
 #!/sbin/openrc-run
 
-name="li-gh-proxy"
+name="EGithubAPI"
 description="Docker and GitHub acceleration proxy server"
-command="/usr/bin/li-gh-proxy"
+command="/usr/bin/EGithubAPI"
 pidfile="/run/${RC_SVCNAME}.pid"
-output_log="/var/log/li-gh-proxy.log"
-error_log="/var/log/li-gh-proxy.log"
+output_log="/var/log/EGithubAPI.log"
+error_log="/var/log/EGithubAPI.log"
 supervisor="supervise-daemon"
 respawn_delay=5
 respawn_max=0
 
-export CONFIG_PATH="/etc/li-gh-proxy/config.toml"
+export CONFIG_PATH="/etc/EGithubAPI/config.toml"
 
 depend() {
     need net

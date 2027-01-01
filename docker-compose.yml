@@ -1,7 +1,7 @@
 services:
-  li-gh-proxy:
-    image: ghcr.io/listudioorg/li-gh-proxy:latest
-    container_name: li-gh-proxy
+  EGithubAPI:
+    image: ghcr.io/listudioorg/egithubapi:latest
+    container_name: EGithubAPI
     restart: always
     ports:
       - "5000:5000"

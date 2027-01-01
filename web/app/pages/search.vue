@@ -15,7 +15,7 @@ import {
 } from '~/utils/api'
 import { copyText, errorMessage, formatArchs, formatNumber, formatSize, formatTimeAgo } from '~/utils/format'
 
-useHead({ title: '镜像搜索 · li-gh-proxy' })
+useHead({ title: '镜像搜索 · EGithubAPI' })
 
 interface RepoView {
   raw: Repository
@@ -34,7 +34,7 @@ const searchError = ref('')
 const results = ref<RepoView[]>([])
 const resultCount = ref(0)
 const resultsPage = ref(1)
-const pageSize = 25
+const resultsPageSize = ref(25)
 
 const selected = ref<RepoView | null>(null)
 const tagsLoading = ref(false)
@@ -43,13 +43,19 @@ const tags = ref<TagInfo[]>([])
 const tagFilter = ref('')
 const tagsPage = ref(1)
 const tagsHasMore = ref(false)
-const TAG_PAGE_SIZE = 100
+const tagsPageSize = ref(100)
+// 已由当前逻辑处理的关键词：用于区分外部路由变化（前进/后退）与自身发起的搜索
+let activeQuery = ''
+let searchSeq = 0
+let tagSeq = 0
 
 const hasResults = computed(() => results.value.length > 0)
-const totalPages = computed(() => Math.max(1, Math.ceil(resultCount.value / pageSize)))
+const totalPages = computed(() => Math.max(1, Math.ceil(resultCount.value / resultsPageSize.value)))
 
 const tagsTotal = computed(() =>
-  tagsHasMore.value ? (tagsPage.value + 1) * TAG_PAGE_SIZE : tagsPage.value * TAG_PAGE_SIZE,
+  tagsHasMore.value
+    ? (tagsPage.value + 1) * tagsPageSize.value
+    : tagsPage.value * tagsPageSize.value,
 )
 
 const filteredTags = computed(() => {
@@ -105,14 +111,28 @@ function toRepoView(item: Repository): RepoView | null {
 
 async function runSearch(q: string, page = 1) {
   const trimmed = q.trim()
+  activeQuery = trimmed
+  searchSeq += 1
+  const seq = searchSeq
+  tagSeq += 1
+  tagsLoading.value = false
   if (!trimmed) {
+    searching.value = false
     searchError.value = '请输入搜索关键词'
+    results.value = []
+    resultCount.value = 0
+    resultsPage.value = 1
+    selected.value = null
+    tags.value = []
+    tagsError.value = ''
+    tagFilter.value = ''
     return
   }
 
   searching.value = true
   searchError.value = ''
   results.value = []
+  resultCount.value = 0
   selected.value = null
   tags.value = []
   tagsError.value = ''
@@ -127,7 +147,8 @@ async function runSearch(q: string, page = 1) {
       targetRepo = trimmed.toLowerCase()
     }
 
-    const data = await searchImages(searchQuery, page, pageSize)
+    const data = await searchImages(searchQuery, page, resultsPageSize.value)
+    if (seq !== searchSeq) return
     const views = (data.results || [])
       .map(toRepoView)
       .filter((v): v is RepoView => v !== null)
@@ -154,25 +175,30 @@ async function runSearch(q: string, page = 1) {
     resultsPage.value = page
     if (views.length === 0) searchError.value = '未找到相关镜像'
   } catch (e) {
-    searchError.value = errorMessage(e, '搜索失败')
+    if (seq === searchSeq) searchError.value = errorMessage(e, '搜索失败')
   } finally {
-    searching.value = false
+    if (seq === searchSeq) searching.value = false
   }
 }
 
 async function onSearch() {
   const q = query.value.trim()
+  query.value = q
+  // 先登记 activeQuery，router.replace 触发的 watch 会直接返回，避免重复搜索
+  activeQuery = q
   await router.replace({ path: '/search', query: q ? { q } : {} })
   await runSearch(q, 1)
 }
 
-async function onResultsPageChange(page: number) {
+async function onResultsPageChange(page: number, pageSize?: number) {
   if (searching.value) return
+  if (pageSize && pageSize !== resultsPageSize.value) resultsPageSize.value = pageSize
   await runSearch(query.value, page)
   window.scrollTo(0, 0)
 }
 
 async function loadTagPage(repo: RepoView, page: number) {
+  const seq = ++tagSeq
   selected.value = repo
   tagsLoading.value = true
   tagsError.value = ''
@@ -180,24 +206,29 @@ async function loadTagPage(repo: RepoView, page: number) {
   if (page === 1) tagFilter.value = ''
 
   try {
-    const data = await fetchTags(repo.namespace, repo.name, page, TAG_PAGE_SIZE)
+    const data = await fetchTags(repo.namespace, repo.name, page, tagsPageSize.value)
+    if (seq !== tagSeq) return
     tags.value = data.tags || []
     tagsHasMore.value = !!data.has_more
     if (tags.value.length === 0) tagsError.value = '该镜像暂无可用标签'
   } catch (e) {
+    if (seq !== tagSeq) return
     tags.value = []
     tagsError.value = errorMessage(e, '加载标签失败')
   } finally {
-    tagsLoading.value = false
+    if (seq === tagSeq) tagsLoading.value = false
   }
 }
 
-async function onTagsPageChange(page: number) {
+async function onTagsPageChange(page: number, pageSize?: number) {
   if (!selected.value || tagsLoading.value) return
+  if (pageSize && pageSize !== tagsPageSize.value) tagsPageSize.value = pageSize
   await loadTagPage(selected.value, page)
 }
 
 function backToResults() {
+  tagSeq += 1
+  tagsLoading.value = false
   selected.value = null
   tags.value = []
   tagsError.value = ''
@@ -218,10 +249,29 @@ async function copyPull(tagName?: string) {
 watch(
   () => route.query.q,
   async (q) => {
-    const next = typeof q === 'string' ? q : ''
-    if (next === query.value) return
+    const next = typeof q === 'string' ? q.trim() : ''
     query.value = next
-    if (next) await runSearch(next, 1)
+    if (!next) {
+      // 浏览器前进/后退回到无关键词状态时清空旧结果；onSearch 主动清空由 runSearch 处理
+      if (activeQuery) {
+        activeQuery = ''
+        searchSeq += 1
+        searching.value = false
+        tagSeq += 1
+        tagsLoading.value = false
+        results.value = []
+        resultCount.value = 0
+        resultsPage.value = 1
+        selected.value = null
+        tags.value = []
+        tagsError.value = ''
+        tagFilter.value = ''
+        searchError.value = ''
+      }
+      return
+    }
+    if (next === activeQuery) return
+    await runSearch(next, 1)
   },
   { immediate: true },
 )
@@ -289,7 +339,7 @@ watch(
           <div v-if="totalPages > 1" class="flex justify-center pt-2">
             <Pagination
               v-model:current="resultsPage"
-              :page-size="pageSize"
+              v-model:page-size="resultsPageSize"
               :total="resultCount"
               :disabled="searching"
               @change="onResultsPageChange"
@@ -380,7 +430,7 @@ watch(
         <div v-if="!tagsError && (tags.length > 0 || tagsPage > 1)" class="flex justify-center">
           <Pagination
             v-model:current="tagsPage"
-            :page-size="TAG_PAGE_SIZE"
+            v-model:page-size="tagsPageSize"
             :total="tagsTotal"
             :disabled="tagsLoading"
             @change="onTagsPageChange"

@@ -4,7 +4,7 @@
 .DS_Store
 
 # Go build artifacts
-/li-gh-proxy*
+/EGithubAPI*
 *.exe
 build/
 
